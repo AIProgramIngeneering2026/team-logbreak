@@ -40,7 +40,7 @@ export function createStore({ databasePath, sources = loadSources(), onError = c
   }
 
   const stopping = new AbortController();
-  const work = runWorker(store, dispatcher, stopping.signal).catch((error) => {
+  const work = runWorker(store, dispatcher, stopping.signal, onError).catch((error) => {
     if (!(stopping.signal.aborted && error.name === 'AbortError')) onError(error);
   });
   let closing;
@@ -55,10 +55,21 @@ export function createStore({ databasePath, sources = loadSources(), onError = c
   };
 }
 
-async function runWorker(store, dispatcher, signal) {
+async function runWorker(store, dispatcher, signal, onError) {
+  let recoveryPending = false;
   while (!signal.aborted) {
-    if (!await store.runNext(dispatcher) && !signal.aborted) {
-      await delay(50, undefined, { signal, ref: false });
+    let waitMs = 50;
+    try {
+      if (recoveryPending) {
+        store.recoverInterrupted();
+        recoveryPending = false;
+      }
+      if (await store.runNext(dispatcher)) continue;
+    } catch (error) {
+      if (!recoveryPending) onError(error);
+      recoveryPending = true;
+      waitMs = 250;
     }
+    if (!signal.aborted) await delay(waitMs, undefined, { signal, ref: false });
   }
 }
