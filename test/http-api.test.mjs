@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import { parse } from 'yaml';
@@ -471,6 +473,35 @@ test('Ошибка конфигурации HTTP также закрывает �
     store, tokens: {}, allowedSourceIds: ['telegram'], port: 0,
   }), TypeError);
   assert.equal(closes, 1);
+});
+
+test('HTTP: неподдерживаемая форма пути даёт 404 без внутренней ошибки', async (t) => {
+  const { call, errors, store } = await setup(t);
+  const response = await call('//', { token: null });
+  assert.equal(response.status, 404);
+  assert.equal(response.value.code, 'unknown_operation');
+  assert.deepEqual(errors, []);
+  assert.equal(store.createCalls, 0);
+});
+
+test('CLI не выводит содержимое некорректного EDITOR_TOKENS', () => {
+  const marker = 'synthetic-token-marker';
+  const entry = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [entry], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      JOB_STORE_MODULE: './src/job-store-runtime.mjs',
+      DATABASE_PATH: ':memory:',
+      EDITOR_TOKENS: marker,
+      ALLOWED_SOURCE_IDS: '["telegram"]',
+    },
+    timeout: 5000,
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /EDITOR_TOKENS must be a JSON object/);
+  assert.doesNotMatch(result.stderr + result.stdout, /synthetic/);
 });
 
 test('Запуск HTTP отклоняет разрешённый ID вне каталога хранилища', async () => {

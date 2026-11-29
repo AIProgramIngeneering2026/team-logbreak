@@ -117,6 +117,18 @@ async function readBody(request) {
   }
 }
 
+function requestPath(target) {
+  const rawPath = target.split('?', 1)[0];
+  if (!rawPath.startsWith('/') || rawPath.startsWith('//') || rawPath.includes('\\')) {
+    throw new ApiError(404, 'unknown_operation', 'Операция не найдена');
+  }
+  try {
+    return new URL(target, 'http://localhost').pathname;
+  } catch {
+    throw new ApiError(404, 'unknown_operation', 'Операция не найдена');
+  }
+}
+
 function jobView(job) {
   if (typeof job?.id !== 'string' || !statuses.has(job.status)) {
     throw new Error('Store returned an invalid job');
@@ -153,7 +165,7 @@ export function createApiServer({ store, authenticate, allowedSourceIds, onError
   const allowed = new Set(allowedSourceIds);
   const server = createServer(async (request, response) => {
     try {
-      const path = new URL(request.url, 'http://localhost').pathname;
+      const path = requestPath(request.url);
       const jobRoute = /^\/jobs\/([^/]+)(\/results)?$/.exec(path);
       const isCreation = path === '/jobs';
       if (!isCreation && !jobRoute) {

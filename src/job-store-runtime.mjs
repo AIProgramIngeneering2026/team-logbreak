@@ -31,10 +31,11 @@ export function createStore({ databasePath, sources = loadSources(), allowedSour
     throw new TypeError('ALLOWED_SOURCE_IDS must refer to sources in JOB_SOURCES_FILE');
   }
 
+  const allowed = new Set(allowedSourceIds ?? catalog.keys());
   const readSnapshot = (source) => catalog.get(source.id).entries;
   const dispatcher = new Dispatcher(
     new Registry([telegramChannelTool(readSnapshot, onError), websiteTool(readSnapshot, onError)]),
-    { findSource: (id) => catalog.get(id), onUnexpectedError: onError },
+    { findSource: (id) => allowed.has(id) ? catalog.get(id) : undefined, onUnexpectedError: onError },
   );
   const store = new SqliteJobStore(databasePath);
   try {

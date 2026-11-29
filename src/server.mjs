@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { createApiServer, tokenAuthenticator } from './http-api.mjs';
 
 /**
- * The storage entry point exports createStore({ databasePath }).
+ * The storage entry point exports createStore({ databasePath, allowedSourceIds }).
  * It applies migrations before returning a ready store.
  */
 export async function startServer({
@@ -38,12 +38,25 @@ export async function startServer({
   }
 }
 
+function parseEditorTokens(value) {
+  let tokens;
+  try {
+    tokens = JSON.parse(value);
+  } catch {
+    throw new TypeError('EDITOR_TOKENS must be a JSON object');
+  }
+  if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens)) {
+    throw new TypeError('EDITOR_TOKENS must be a JSON object');
+  }
+  return tokens;
+}
+
 async function main() {
   const { JOB_STORE_MODULE, DATABASE_PATH, EDITOR_TOKENS, ALLOWED_SOURCE_IDS } = process.env;
   if (!JOB_STORE_MODULE || !DATABASE_PATH || !EDITOR_TOKENS || !ALLOWED_SOURCE_IDS) {
     throw new Error('Configure JOB_STORE_MODULE, DATABASE_PATH, EDITOR_TOKENS, ALLOWED_SOURCE_IDS');
   }
-  const tokens = JSON.parse(EDITOR_TOKENS);
+  const tokens = parseEditorTokens(EDITOR_TOKENS);
   const allowedSourceIds = JSON.parse(ALLOWED_SOURCE_IDS);
   if (!Array.isArray(allowedSourceIds) || !allowedSourceIds.length
     || allowedSourceIds.some((id) => typeof id !== 'string' || !id.trim())) {

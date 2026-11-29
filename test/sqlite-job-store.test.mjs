@@ -223,6 +223,34 @@ test('runtime rejects an allowed source missing from the catalog before opening 
   assert.equal(existsSync(filename), false);
 });
 
+test('runtime uses the current allowlist for a Job queued before restart', async (t) => {
+  const filename = databasePath(t);
+  const previousStore = new SqliteJobStore(filename);
+  const { job } = previousStore.createJob(request);
+  previousStore.close();
+
+  const store = createStore({
+    databasePath: filename,
+    allowedSourceIds: ['another-website'],
+    sources: ['website', 'another-website'].map((id) => ({
+      id, type: 'website', url: 'https://example.com/', entries: [],
+    })),
+  });
+  try {
+    const lookup = { editorId: request.editorId, jobId: job.id };
+    const deadline = Date.now() + 5000;
+    let observed = store.getJob(lookup);
+    while (['queued', 'collecting', 'processing'].includes(observed.status) && Date.now() < deadline) {
+      await delay(10);
+      observed = store.getJob(lookup);
+    }
+    assert.equal(observed.status, 'failed');
+    assert.deepEqual(observed.result.sourceFailures, [{ sourceId: 'website', code: 'collection_not_allowed' }]);
+  } finally {
+    await store.close();
+  }
+});
+
 test('runtime factory processes a queue persisted by an earlier process', async (t) => {
   const filename = databasePath(t);
   const initialStore = new SqliteJobStore(filename);
