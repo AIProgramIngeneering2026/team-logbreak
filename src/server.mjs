@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { createApiServer, tokenAuthenticator } from './http-api.mjs';
 
 /**
- * The storage entry point exports createStore({ databasePath }).
+ * The storage entry point exports createStore({ databasePath, allowedSourceIds }).
  * It applies migrations before returning a ready store.
  */
 export async function startServer({
@@ -15,6 +15,11 @@ export async function startServer({
   onError = console.error,
 }) {
   try {
+    if (store.sourceIds !== undefined && (!Array.isArray(store.sourceIds)
+      || !Array.isArray(allowedSourceIds)
+      || allowedSourceIds.some((id) => !store.sourceIds.includes(id)))) {
+      throw new TypeError('ALLOWED_SOURCE_IDS must refer to sources in the store catalog');
+    }
     const server = createApiServer({
       store, authenticate: tokenAuthenticator(tokens), allowedSourceIds, onError,
     });
@@ -33,12 +38,25 @@ export async function startServer({
   }
 }
 
+function parseEditorTokens(value) {
+  let tokens;
+  try {
+    tokens = JSON.parse(value);
+  } catch {
+    throw new TypeError('EDITOR_TOKENS must be a JSON object');
+  }
+  if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens)) {
+    throw new TypeError('EDITOR_TOKENS must be a JSON object');
+  }
+  return tokens;
+}
+
 async function main() {
   const { JOB_STORE_MODULE, DATABASE_PATH, EDITOR_TOKENS, ALLOWED_SOURCE_IDS } = process.env;
   if (!JOB_STORE_MODULE || !DATABASE_PATH || !EDITOR_TOKENS || !ALLOWED_SOURCE_IDS) {
     throw new Error('Configure JOB_STORE_MODULE, DATABASE_PATH, EDITOR_TOKENS, ALLOWED_SOURCE_IDS');
   }
-  const tokens = JSON.parse(EDITOR_TOKENS);
+  const tokens = parseEditorTokens(EDITOR_TOKENS);
   const allowedSourceIds = JSON.parse(ALLOWED_SOURCE_IDS);
   if (!Array.isArray(allowedSourceIds) || !allowedSourceIds.length
     || allowedSourceIds.some((id) => typeof id !== 'string' || !id.trim())) {
@@ -47,7 +65,7 @@ async function main() {
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
   const { createStore } = await import(pathToFileURL(resolve(JOB_STORE_MODULE)));
-  const store = await createStore({ databasePath: DATABASE_PATH });
+  const store = await createStore({ databasePath: DATABASE_PATH, allowedSourceIds });
   const server = await startServer({
     store, tokens, allowedSourceIds, port, host: process.env.HOST ?? '127.0.0.1',
   });
