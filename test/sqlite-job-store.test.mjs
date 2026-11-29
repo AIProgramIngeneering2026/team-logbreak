@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -213,6 +213,16 @@ test('concurrent connections create one Job and the worker dispatches it once', 
   }
 });
 
+test('runtime rejects an allowed source missing from the catalog before opening SQLite', (t) => {
+  const filename = databasePath(t);
+  assert.throws(() => createStore({
+    databasePath: filename,
+    allowedSourceIds: ['website', 'missing'],
+    sources: [{ id: 'website', type: 'website', url: 'https://example.com/', entries: [] }],
+  }), /ALLOWED_SOURCE_IDS/);
+  assert.equal(existsSync(filename), false);
+});
+
 test('runtime factory processes a queue persisted by an earlier process', async (t) => {
   const filename = databasePath(t);
   const initialStore = new SqliteJobStore(filename);
@@ -220,6 +230,7 @@ test('runtime factory processes a queue persisted by an earlier process', async 
   initialStore.close();
   const store = createStore({
     databasePath: filename,
+    allowedSourceIds: ['website'],
     sources: [{
       id: 'website',
       type: 'website',
@@ -232,6 +243,7 @@ test('runtime factory processes a queue persisted by an earlier process', async 
     }],
   });
   try {
+    assert.deepEqual(store.sourceIds, ['website']);
     const lookup = { editorId: request.editorId, jobId: queued.id };
     const deadline = Date.now() + 5_000;
     while (store.getJob(lookup).status !== 'completed' && Date.now() < deadline) {

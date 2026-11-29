@@ -244,9 +244,109 @@ test('HTTP: JSON, тип содержимого и лимит тела имею�
   assertError(await call('/jobs', {
     method: 'POST', value: body, headers: { 'content-type': 'text/plain' },
   }), 415, 'unsupported_media_type');
+  assertError(await call('/jobs', {
+    method: 'POST', raw: ' '.repeat(65537), headers: { 'content-type': 'text/plain' },
+  }), 415, 'unsupported_media_type');
   assertError(await call('/jobs', { method: 'POST', raw: ' '.repeat(65537) }),
     413, 'payload_too_large');
   assert.equal(store.createCalls, 0);
+});
+
+test('HTTP: неверный Content-Type отклоняется до получения тела', async (t) => {
+  const { url, store } = await setup(t);
+  const response = await new Promise((resolve, reject) => {
+    const request = httpRequest(url + '/jobs', {
+      method: 'POST', headers: {
+        authorization: 'Bearer token-a', 'idempotency-key': 'unread-body',
+        'content-type': 'text/plain', 'content-length': 100000,
+      },
+    }, (result) => {
+      const chunks = [];
+      result.on('data', (chunk) => chunks.push(chunk));
+      result.on('error', reject);
+      result.on('end', () => {
+        resolve({ status: result.statusCode, value: JSON.parse(Buffer.concat(chunks).toString()) });
+        request.destroy();
+      });
+    });
+    request.on('error', reject);
+    request.setTimeout(2000, () => request.destroy(new Error('Response waited for request body')));
+    request.flushHeaders();
+  });
+  assertError(response, 415, 'unsupported_media_type');
+  assert.equal(store.createCalls, 0);
+});
+
+test('HTTP: ошибка чтения тела отличается от неверного JSON', async (t) => {
+  const store = memoryStore();
+  // Inject a transport read error while keeping the response connection usable.
+  // A real disconnected client cannot receive the error response.
+  const server = createApiServer({
+    store, authenticate: () => 'editor-a', allowedSourceIds: ['telegram'],
+  });
+  server.on('request', (request) => {
+    setImmediate(() => request.emit('error', new Error('transport read failure')));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+  const response = await new Promise((resolve, reject) => {
+    const request = httpRequest(`http://127.0.0.1:${server.address().port}/jobs`, {
+      method: 'POST', headers: {
+        authorization: 'Bearer token-a', 'content-type': 'application/json',
+        'idempotency-key': 'read-error', 'content-length': 100,
+      },
+    }, (result) => {
+      const chunks = [];
+      result.on('data', (chunk) => chunks.push(chunk));
+      result.on('error', reject);
+      result.on('end', () => {
+        resolve({ status: result.statusCode, value: JSON.parse(Buffer.concat(chunks).toString()) });
+        request.destroy();
+      });
+    });
+    request.on('error', reject);
+    request.setTimeout(2000, () => request.destroy(new Error('Read error did not receive a response')));
+    request.flushHeaders();
+  });
+  assertError(response, 400, 'request_incomplete');
+  assert.equal(store.createCalls, 0);
+});
+
+test('HTTP: обрыв клиента не создаёт Job и не мешает следующему запросу', async (t) => {
+  const store = memoryStore();
+  const server = createApiServer({
+    store, authenticate: () => 'editor-a', allowedSourceIds: ['telegram'],
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+  const url = `http://127.0.0.1:${server.address().port}/jobs`;
+  await new Promise((resolve, reject) => {
+    const client = httpRequest(url, { method: 'POST', headers: {
+      authorization: 'Bearer token-a', 'idempotency-key': 'aborted',
+      'content-type': 'application/json', 'content-length': 10000,
+    } });
+    client.on('error', (error) => { if (error.code !== 'ECONNRESET') reject(error); });
+    server.once('request', (request) => {
+      request.once('aborted', resolve);
+      request.once('data', () => client.destroy());
+    });
+    client.setTimeout(2000, () => {
+      client.destroy();
+      reject(new Error('Aborted request was not observed'));
+    });
+    client.write('{');
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(store.createCalls, 0);
+  const response = await fetch(url, { method: 'POST', headers: {
+    authorization: 'Bearer token-a', 'idempotency-key': 'after-abort',
+    'content-type': 'application/json',
+  }, body: JSON.stringify(body) });
+  assert.equal(response.status, 202);
+  await response.arrayBuffer();
+  assert.equal(store.createCalls, 1);
 });
 
 test('HTTP: потоковое тело без Content-Length ограничено 64 КиБ', async (t) => {
@@ -371,6 +471,18 @@ test('Ошибка конфигурации HTTP также закрывает �
     store, tokens: {}, allowedSourceIds: ['telegram'], port: 0,
   }), TypeError);
   assert.equal(closes, 1);
+});
+
+test('Запуск HTTP отклоняет разрешённый ID вне каталога хранилища', async () => {
+  const store = memoryStore();
+  store.sourceIds = ['telegram'];
+  let closed = false;
+  store.close = async () => { closed = true; };
+  await assert.rejects(startServer({
+    store, tokens: { token: 'editor-a' }, allowedSourceIds: ['telegram', 'missing'], port: 0,
+  }), /ALLOWED_SOURCE_IDS/);
+  assert.equal(closed, true);
+  assert.equal(store.createCalls, 0);
 });
 
 test('Запуск HTTP с готовым store и конфигурацией редакторов', async (t) => {

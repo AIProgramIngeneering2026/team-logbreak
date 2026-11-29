@@ -68,6 +68,10 @@ function validateCreation(body) {
 }
 
 async function readBody(request) {
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
+    request.resume();
+    throw new ApiError(415, 'unsupported_media_type', 'Ожидается Content-Type application/json');
+  }
   if (Number(request.headers['content-length']) > MAX_BODY_BYTES) {
     request.resume();
     throw new ApiError(413, 'payload_too_large', 'Тело запроса превышает 64 КиБ');
@@ -94,17 +98,18 @@ async function readBody(request) {
     const onEnd = () => { cleanup(); resolve(Buffer.concat(chunks)); };
     const onError = () => {
       cleanup();
-      reject(new ApiError(400, 'invalid_json', 'Не удалось прочитать тело запроса'));
+      reject(new ApiError(400, 'request_incomplete', 'Не удалось полностью прочитать тело запроса'));
     };
-    const onAbort = onError;
+    const onAbort = () => {
+      onError();
+      // IncomingMessage may emit error after aborted, when our listener was removed.
+      request.once('error', () => {});
+    };
     request.on('data', onData);
     request.once('end', onEnd);
     request.once('error', onError);
     request.once('aborted', onAbort);
   });
-  if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
-    throw new ApiError(415, 'unsupported_media_type', 'Ожидается Content-Type application/json');
-  }
   try {
     return JSON.parse(raw.toString('utf8'));
   } catch {
@@ -215,6 +220,7 @@ export function createApiServer({ store, authenticate, allowedSourceIds, onError
         }
       }
       if (!request.complete) request.resume();
+      if (response.destroyed) return;
       send(response, failure.status, {
         code: failure.code, message: failure.message, field: failure.field,
       });

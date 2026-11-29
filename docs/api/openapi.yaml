@@ -556,7 +556,7 @@ components:
           description: "Путь к полю запроса или null, если ошибка не относится к полю."
   responses:
     "400":
-      description: "Синтаксически некорректный JSON."
+      description: "invalid_json — синтаксически некорректный JSON; request_incomplete — ошибка или обрыв чтения тела. При закрытом соединении HTTP-ответ доставить невозможно."
       content:
         "application/json":
           schema:

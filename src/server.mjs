@@ -15,6 +15,11 @@ export async function startServer({
   onError = console.error,
 }) {
   try {
+    if (store.sourceIds !== undefined && (!Array.isArray(store.sourceIds)
+      || !Array.isArray(allowedSourceIds)
+      || allowedSourceIds.some((id) => !store.sourceIds.includes(id)))) {
+      throw new TypeError('ALLOWED_SOURCE_IDS must refer to sources in the store catalog');
+    }
     const server = createApiServer({
       store, authenticate: tokenAuthenticator(tokens), allowedSourceIds, onError,
     });
@@ -47,7 +52,7 @@ async function main() {
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
   const { createStore } = await import(pathToFileURL(resolve(JOB_STORE_MODULE)));
-  const store = await createStore({ databasePath: DATABASE_PATH });
+  const store = await createStore({ databasePath: DATABASE_PATH, allowedSourceIds });
   const server = await startServer({
     store, tokens, allowedSourceIds, port, host: process.env.HOST ?? '127.0.0.1',
   });

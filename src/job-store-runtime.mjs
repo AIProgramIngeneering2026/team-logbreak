@@ -13,7 +13,7 @@ function loadSources() {
   return JSON.parse(readFileSync(filename, 'utf8'));
 }
 
-export function createStore({ databasePath, sources = loadSources(), onError = console.error }) {
+export function createStore({ databasePath, sources = loadSources(), allowedSourceIds, onError = console.error }) {
   if (!Array.isArray(sources) || !sources.length) throw new TypeError('Expected a list of Job sources');
 
   const catalog = new Map();
@@ -24,6 +24,11 @@ export function createStore({ databasePath, sources = loadSources(), onError = c
       throw new TypeError('Invalid or duplicate Job source');
     }
     catalog.set(source.id, { ...source, enabled: true, allowed: true });
+  }
+
+  if (allowedSourceIds !== undefined && (!Array.isArray(allowedSourceIds)
+    || allowedSourceIds.some((id) => !catalog.has(id)))) {
+    throw new TypeError('ALLOWED_SOURCE_IDS must refer to sources in JOB_SOURCES_FILE');
   }
 
   const readSnapshot = (source) => catalog.get(source.id).entries;
@@ -45,6 +50,7 @@ export function createStore({ databasePath, sources = loadSources(), onError = c
   });
   let closing;
   return {
+    sourceIds: [...catalog.keys()],
     createJob: (request) => store.createJob(request),
     getJob: (request) => store.getJob(request),
     close() {
