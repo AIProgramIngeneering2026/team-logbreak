@@ -29,7 +29,7 @@ function setup(tools, sources = [telegram, website], onUnexpectedError = () => {
   return { registry, dispatcher, job };
 }
 
-test('оба Tool выполняют обычный путь Job и сохраняют происхождение карточек', async () => {
+test('test_tools_при_обычном_сборе_сохраняют_карточки_и_происхождение', async () => {
   const msg = { messageId: '1', date: publishedAt, publicUrl: 'https://t.me/example/1', attributes: { brand: '  Line  ' } };
   const { dispatcher, job } = setup([
     telegramChannelTool(() => [msg, msg, { ...msg, messageId: '2' }]),
@@ -43,7 +43,7 @@ test('оба Tool выполняют обычный путь Job и сохран
   assert.deepEqual(items[2].originUrls, ['https://example.org/item']);
 });
 
-test('З1 — повторный Dispatcher не запускает второй Tool у того же Job', async () => {
+test('test_dispatcher_при_повторном_запуске_одного_job_не_вызывает_tool_дважды_З1', async () => {
   let calls = 0;
   const started = Promise.withResolvers();
   const pending = Promise.withResolvers();
@@ -61,7 +61,7 @@ test('З1 — повторный Dispatcher не запускает второй
   assert.equal(job.status, 'completed');
 });
 
-test('З2 — восстановление завершает прерванные задания в обоих рабочих состояниях', () => {
+test('test_job_при_восстановлении_прерванной_работы_переходит_в_failed_З2', () => {
   const collecting = new CollectionJob('collecting');
   const processing = new CollectionJob('processing');
   const queued = new CollectionJob('queued');
@@ -85,7 +85,7 @@ test('З2 — восстановление завершает прерванны
   assert.equal(restored[3].status, 'completed');
 });
 
-test('З3 — отмена во время Tool блокирует запоздалый результат и следующий Tool', async () => {
+test('test_job_при_отмене_во_время_tool_отбрасывает_поздний_ответ_З3', async () => {
   const started = Promise.withResolvers();
   const pending = Promise.withResolvers();
   let calls = 0;
@@ -107,7 +107,7 @@ test('З3 — отмена во время Tool блокирует запозд�
   assert.equal(calls, 0);
 });
 
-test('З3 — отмена на второй странице отбрасывает её данные и блокирует третью', async () => {
+test('test_job_при_отмене_на_второй_странице_не_читает_третью_З3', async () => {
   const startedSecond = Promise.withResolvers();
   const pendingSecond = Promise.withResolvers();
   const cursors = [];
@@ -138,7 +138,7 @@ test('З3 — отмена на второй странице отбрасыва
   assert.deepEqual(cursors, [null, 'second']);
 });
 
-test('З4 — после ошибки Job не публикует успешный результат', () => {
+test('test_job_при_ошибке_не_публикует_успешный_результат_З4', () => {
   const { job } = setup([]);
   job.start();
   job.fail({ code: 'source_unavailable' });
@@ -147,7 +147,7 @@ test('З4 — после ошибки Job не публикует успешны
   assert.equal(job.result.code, 'source_unavailable');
 });
 
-test('З5 — нельзя завершить Job без сбора и обработки', () => {
+test('test_job_при_завершении_без_обработки_отклоняет_переход_З5', () => {
   const { job } = setup([]);
   assert.throws(() => job.finish({ items: [] }), transitionError);
   assert.throws(() => job.process(), transitionError);
@@ -155,7 +155,7 @@ test('З5 — нельзя завершить Job без сбора и обра�
   assert.equal(job.result, null);
 });
 
-test('З6 — завершённый Job не запускается повторно', async () => {
+test('test_job_при_повторном_старте_после_завершения_отклоняет_запуск_З6', async () => {
   let calls = 0;
   const { dispatcher, job } = setup([{ sourceType: 'telegram', collect() { calls++; return page; } }]);
   await dispatcher.run(job, request);
@@ -164,7 +164,7 @@ test('З6 — завершённый Job не запускается повто�
   assert.equal(calls, 1);
 });
 
-test('неизвестная операция возвращает явную ошибку Registry и переводит Job в failed', async () => {
+test('test_dispatcher_при_неизвестной_операции_возвращает_ошибку_и_failed', async () => {
   const { registry, dispatcher, job } = setup([]);
   assert.throws(() => registry.get('telegram'), { code: 'unknown_operation' });
   await dispatcher.run(job, request);
@@ -174,7 +174,7 @@ test('неизвестная операция возвращает явную о
   ]);
 });
 
-test('каждый Tool проверяет параметры и возвращает имя поля', async () => {
+test('test_tools_при_неверном_pageSize_возвращают_имя_поля', async () => {
   for (const [makeTool, source] of [[telegramChannelTool, telegram], [websiteTool, website]]) {
     const { dispatcher, job } = setup([makeTool(() => assert.fail('Источник не должен читаться'))]);
     await dispatcher.run(job, { ...request, sourceIds: [source.id], pageSize: 501 });
@@ -185,7 +185,7 @@ test('каждый Tool проверяет параметры и возвращ�
   }
 });
 
-test('падение Tool ограничено тремя попытками и приводит к failed с безопасным кодом', async () => {
+test('test_dispatcher_при_падении_tool_ограничивает_повторы_и_возвращает_безопасную_ошибку', async () => {
   let calls = 0;
   const { dispatcher, job } = setup([{ sourceType: 'telegram', collect() {
     calls++;
@@ -197,7 +197,7 @@ test('падение Tool ограничено тремя попытками и 
   assert.deepEqual(job.result.sourceFailures, [{ sourceId: 'telegram', code: 'source_unavailable' }]);
 });
 
-test('Dispatcher принимает новый Tool через Registry, частичный успех сохраняет отказ', async () => {
+test('test_dispatcher_при_новом_tool_поддерживает_частичный_успех', async () => {
   const custom = { ...website, type: 'new-adapter' };
   const { dispatcher, job } = setup([
     { sourceType: 'new-adapter', collect: () => page },
@@ -208,7 +208,7 @@ test('Dispatcher принимает новый Tool через Registry, час�
   assert.deepEqual(job.result.sourceFailures, [{ sourceId: 'telegram', code: 'collection_not_allowed' }]);
 });
 
-test('снятие разрешения блокирует вызов Tool', async () => {
+test('test_dispatcher_при_снятом_разрешении_не_вызывает_tool', async () => {
   const { dispatcher, job } = setup([
     { sourceType: 'telegram', collect: () => assert.fail('Источник заблокирован') },
   ], [{ ...telegram, allowed: false }]);
@@ -217,7 +217,7 @@ test('снятие разрешения блокирует вызов Tool', asy
   assert.equal(job.result.sourceFailures[0].code, 'collection_not_allowed');
 });
 
-test('общий deadline завершает зависший Tool и запрещает запуск следующего', async () => {
+test('test_dispatcher_при_общем_deadline_завершает_зависший_tool_и_пропускает_следующий', async () => {
   let calls = 0;
   const { dispatcher, job } = setup([
     { sourceType: 'telegram', collect: () => new Promise(() => {}) },
@@ -229,7 +229,7 @@ test('общий deadline завершает зависший Tool и запре
   assert.deepEqual(job.result.sourceFailures.map(({ code }) => code), ['source_timeout', 'source_timeout']);
 });
 
-test('повтор курсора завершает источник ошибкой', async () => {
+test('test_dispatcher_при_повторе_курсора_завершает_источник_ошибкой', async () => {
   const record = { externalId: 'x', publishedAt, originalUrl: telegram.url, text: null, attributes: {} };
   const { dispatcher, job } = setup([
     { sourceType: 'telegram', collect: () => ({ ...page, records: [record], nextCursor: 'same' }) },
@@ -239,7 +239,7 @@ test('повтор курсора завершает источник ошибк
   assert.equal(job.result.sourceFailures[0].code, 'invalid_source_response');
 });
 
-test('дедупликация различает пару идентификаторов даже с разделителем внутри', () => {
+test('test_normalize_при_разделителе_внутри_id_не_объединяет_разные_записи', () => {
   const first = {
     source: { ...telegram, id: 'catalog|brand' },
     record: { externalId: 'item', attributes: { brand: 'First' } },
@@ -255,7 +255,7 @@ test('дедупликация различает пару идентифика�
   ]);
 });
 
-test('ошибка нормализации передаётся в мониторинг, а Job получает безопасный код', async () => {
+test('test_dispatcher_при_ошибке_нормализации_логирует_причину_и_возвращает_безопасный_код', async () => {
   const error = new RangeError('internal normalization detail');
   const record = {
     externalId: 'broken',
