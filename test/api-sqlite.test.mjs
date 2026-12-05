@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -108,8 +108,15 @@ async function fixture(t, sources = catalog) {
 test('test_api_на_пустой_sqlite_создаёт_job_и_сохраняет_результат_после_перезапуска', async (t) => {
   // Arrange: production HTTP, SQLite migrations, worker, Dispatcher and both Tools.
   const app = await fixture(t);
+  const expectedVersions = readdirSync(new URL('../migrations/', import.meta.url))
+    .filter((name) => /^\d+.+\.sql$/.test(name))
+    .map((name) => name.split('_', 1)[0])
+    .sort();
+  assert.ok(expectedVersions.length > 0, 'Expected versioned SQL migrations');
   readDatabase(app.filename, (db) => {
-    assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get().n, 1);
+    const appliedVersions = db.prepare('SELECT version FROM schema_migrations ORDER BY version')
+      .all().map(({ version }) => version);
+    assert.deepEqual(appliedVersions, expectedVersions);
     assert.equal(db.prepare('SELECT count(*) AS n FROM jobs').get().n, 0);
   });
 
