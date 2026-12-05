@@ -277,3 +277,5 @@ test('ошибка нормализации передаётся в монито
   assert.deepEqual(logged, [['Сбой нормализации публикаций', job.id, error]]);
   assert.equal(logged[0][2], error);
 });
+
+test('test_ci_временный_падающий_тест_не_вливать', () => { assert.equal(1, 2); });
