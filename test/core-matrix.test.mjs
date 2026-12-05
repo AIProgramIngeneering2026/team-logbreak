@@ -46,21 +46,28 @@ for (const state of states) {
   }
 }
 
-test('test_job_при_сбое_сохранения_не_публикует_новое_состояние', () => {
-  // Arrange: persistence is the external boundary, domain transition is real.
-  const cause = new Error('test persistence failure');
-  const writes = [];
-  const job = CollectionJob.restore({ id: 'persist', status: 'processing', result: null }, {
-    saveTransition(next, previous) { writes.push({ next, previous }); throw cause; },
+for (const [command, from, target, execute] of [
+  ['finish', 'processing', 'completed', (job) => job.finish(success)],
+  ['fail', 'collecting', 'failed', (job) => job.fail({ code: 'source_unavailable' })],
+  ['cancel', 'queued', 'cancelled', (job) => job.cancel()],
+]) {
+  test(`test_job_при_сбое_сохранения_на_${command}_не_публикует_состояние_и_не_прерывает_работу`, () => {
+    // Arrange: persistence is the external boundary, domain transition is real.
+    const cause = new Error('test persistence failure');
+    const writes = [];
+    const job = CollectionJob.restore({ id: 'persist', status: from, result: null }, {
+      saveTransition(next, previous) { writes.push({ next, previous }); throw cause; },
+    });
+    // Act / Assert
+    assert.throws(() => execute(job), (error) => error instanceof JobPersistenceError && error.cause === cause);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].previous, from);
+    assert.equal(writes[0].next.status, target);
+    assert.equal(job.status, from);
+    assert.equal(job.result, null);
+    assert.equal(job.signal.aborted, false);
   });
-  // Act / Assert
-  assert.throws(() => job.finish(success), (error) => error instanceof JobPersistenceError && error.cause === cause);
-  assert.equal(writes.length, 1);
-  assert.equal(writes[0].previous, 'processing');
-  assert.equal(writes[0].next.status, 'completed');
-  assert.equal(job.status, 'processing');
-  assert.equal(job.result, null);
-});
+}
 
 test('test_job_при_изменении_копии_результата_сохраняет_исходные_данные', () => {
   // Arrange
