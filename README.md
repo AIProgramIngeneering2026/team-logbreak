@@ -189,5 +189,5 @@ Workflow `Core tests`, job `test`, запускает `npm run test:coverage` н
 
 ## Внешняя интеграция — практика 6
 
-HTTP-адаптер сайта, ограничения ожидания и повторы описаны в [docs/p6-integration.md](docs/p6-integration.md);
-тесты запускаются командой `npm test` и работают с локальным fake-сервисом без учётных данных.
+Адаптер сайта (HTTP feed), ограничения ожидания и повторы описаны в [docs/p6-integration.md](docs/p6-integration.md);
+адрес feed задаёт `WEBSITE_API_BASE_URL`. Тесты запускаются командой `npm test` и работают с локальным fake без учётных данных.

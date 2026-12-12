@@ -5,6 +5,7 @@ import { Registry } from './registry.mjs';
 import { SqliteJobStore } from './sqlite-job-store.mjs';
 import { telegramChannelTool } from './telegram-tool.mjs';
 import { isUri } from './tool.mjs';
+import { websiteHttpTool } from './website-http-tool.mjs';
 import { websiteTool } from './website-tool.mjs';
 
 function loadSources() {
@@ -13,14 +14,25 @@ function loadSources() {
   return JSON.parse(readFileSync(filename, 'utf8'));
 }
 
-export function createStore({ databasePath, sources = loadSources(), allowedSourceIds, onError = console.error }) {
+export function createStore({
+  databasePath,
+  sources = loadSources(),
+  allowedSourceIds,
+  websiteApiBaseUrl = process.env.WEBSITE_API_BASE_URL,
+  websiteAttemptTimeoutMs = process.env.WEBSITE_API_ATTEMPT_TIMEOUT_MS === undefined
+    ? undefined : Number(process.env.WEBSITE_API_ATTEMPT_TIMEOUT_MS),
+  fetchImpl,
+  onError = console.error,
+}) {
+  // Если задан адрес feed, сайты читаются по HTTP; иначе из entries источника (локальный снимок).
+  const httpWebsite = typeof websiteApiBaseUrl === 'string' && websiteApiBaseUrl !== '';
   if (!Array.isArray(sources) || !sources.length) throw new TypeError('Expected a list of Job sources');
 
   const catalog = new Map();
   for (const source of sources) {
     if (typeof source?.id !== 'string' || !source.id.trim() || catalog.has(source.id)
       || !['telegram', 'website'].includes(source.type) || !isUri(source.url)
-      || !Array.isArray(source.entries)) {
+      || (!Array.isArray(source.entries) && !(httpWebsite && source.type === 'website'))) {
       throw new TypeError('Invalid or duplicate Job source');
     }
     catalog.set(source.id, { ...source, enabled: true, allowed: true });
@@ -34,7 +46,12 @@ export function createStore({ databasePath, sources = loadSources(), allowedSour
   const allowed = new Set(allowedSourceIds ?? catalog.keys());
   const readSnapshot = (source) => catalog.get(source.id).entries;
   const dispatcher = new Dispatcher(
-    new Registry([telegramChannelTool(readSnapshot, onError), websiteTool(readSnapshot, onError)]),
+    new Registry([
+      telegramChannelTool(readSnapshot, onError),
+      httpWebsite
+        ? websiteHttpTool({ baseUrl: websiteApiBaseUrl, attemptTimeoutMs: websiteAttemptTimeoutMs, fetchImpl })
+        : websiteTool(readSnapshot, onError),
+    ]),
     { findSource: (id) => allowed.has(id) ? catalog.get(id) : undefined, onUnexpectedError: onError },
   );
   const store = new SqliteJobStore(databasePath);
