@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Run domain core tests
+      - name: Run all tests including P6 external feed fake
         run: |
           npm ci --ignore-scripts
-          node --test
+          npm test

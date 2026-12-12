@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
+    "test:p6": "node --test test/website-feed.test.mjs",
+    "test:p6:regression": "node scripts/prove-p6-regression.mjs",
+    "fake:website": "node scripts/run-website-feed-fake.mjs",
     "start": "node src/server.mjs"
   },
   "engines": {
