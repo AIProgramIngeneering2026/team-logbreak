@@ -14,12 +14,7 @@ function publicUrl(value) {
   try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; }
 }
 
-/** Validate an already-read provider response. Never expose provider diagnostics. */
-export function validateWebsiteFeed({ status, headers, body }, { from, to, pageSize }) {
-  if (!realDateTime(from) || !realDateTime(to) || Date.parse(from) > Date.parse(to)
-    || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) {
-    return toolError('invalid_tool_request', { retryable: false });
-  }
+function responseContractError(status, headers) {
   if (status === 429) {
     const raw = headers.get('retry-after');
     const seconds = raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
@@ -28,14 +23,24 @@ export function validateWebsiteFeed({ status, headers, body }, { from, to, pageS
     });
   }
   if (status >= 500 && status <= 599) return toolError('source_unavailable');
-  if (status === 403 || status === 404) return toolError('collection_not_allowed', { retryable: false });
+  if (status === 403) return toolError('collection_not_allowed', { retryable: false });
   if (status !== 200 || headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
     return invalidResponse();
   }
+  return null;
+}
+
+/** Validate an already-read provider response. Never expose provider diagnostics. */
+export function validateWebsiteFeed({ status, headers, body }, { from, to, pageSize }) {
+  if (!realDateTime(from) || !realDateTime(to) || Date.parse(from) > Date.parse(to)
+    || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) {
+    return toolError('invalid_tool_request', { retryable: false });
+  }
+  const contractError = responseContractError(status, headers);
+  if (contractError) return contractError;
   let page;
   try { page = JSON.parse(body); } catch { return invalidResponse(); }
   if (!page || typeof page !== 'object' || Array.isArray(page)
-    || Object.keys(page).some((key) => !['records', 'nextCursor', 'observedAt'].includes(key))
     || !Array.isArray(page.records) || page.records.length > pageSize
     || !realDateTime(page.observedAt)
     || page.nextCursor !== null && (typeof page.nextCursor !== 'string' || !page.nextCursor.trim())
@@ -51,11 +56,18 @@ export function validateWebsiteFeed({ status, headers, body }, { from, to, pageS
       && Date.parse(record.publishedAt) <= Date.parse(to);
     if (!withinWindow) return invalidResponse();
   }
-  return page;
+  // Ignore provider extensions without passing them to the project.
+  return { records: page.records, nextCursor: page.nextCursor, observedAt: page.observedAt };
 }
 
 /** The caller owns fetch(), attempt timeout, total deadline and cancellation. */
 export async function readWebsiteFeedResponse(response, request) {
+  const contractError = responseContractError(response.status, response.headers);
+  if (contractError) {
+    // Error classification must not depend on the size or contents of an error body.
+    try { await response.body?.cancel(); } catch { /* Preserve the HTTP error. */ }
+    return contractError;
+  }
   let reader;
   try {
     if (!response.body) return invalidResponse();

@@ -1,12 +1,12 @@
 {
-  "node": "v26.13.0",
-  "generatedAt": "2026-12-12T11:33:15.898Z",
+  "node": "v22.24.0",
+  "generatedAt": "2026-12-12T12:19:11.128Z",
   "command": "node --test --test-reporter=spec --test-name-pattern=outside_period test/website-feed.test.mjs",
   "scenario": "HTTP 200 application/json contains a publication outside requested period",
   "mutation": "Remove only if (!withinWindow) return invalidResponse(); from a disposable copy",
   "source": "src/website-feed-response.mjs",
-  "withCheckSha256": "450f168be48c97c055f49ad593057356ee0b86d321331b8a11c18c61acb792fb",
-  "withoutCheckSha256": "9c2113a7f2832b63552ac5120e0d892fe97dc36be44d14dea55e669bb3950fdd",
+  "withCheckSha256": "27a52bafb176c68771e76fe1fa0cdebe260a781617b5d2efe49f236f76deb128",
+  "withoutCheckSha256": "d2676897b0b97d4b2399570a5fd4fbf2ca835cb7cab4469fb55ab2652b493325",
   "withoutCheck": {
     "exitCode": 1,
     "log": "without-check.log"

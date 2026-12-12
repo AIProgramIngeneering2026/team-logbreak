@@ -1,4 +1,6 @@
-✖ test_job_when_feed_is_outside_period_fails_without_result (50.208792ms)
+(node:19535) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✖ test_job_when_feed_is_outside_period_fails_without_result (78.8915ms)
 ℹ tests 1
 ℹ suites 0
 ℹ pass 0
@@ -6,22 +8,22 @@
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 154.764042
+ℹ duration_ms 192.49925
 
 ✖ failing tests:
 
-test at test/website-feed.test.mjs:114:1
-✖ test_job_when_feed_is_outside_period_fails_without_result (50.208792ms)
+test at test/website-feed.test.mjs:115:1
+✖ test_job_when_feed_is_outside_period_fails_without_result (78.8915ms)
   AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
   + actual - expected
   
   + 'completed'
   - 'failed'
   
-      at TestContext.<anonymous> (file:///private/var/folders/cv/pb_48pqn2fjb4flm0bdt6ng80000gn/T/logbreak-p6-proof-tCAd6H/test/website-feed.test.mjs:120:10)
-      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
-      at async Test.run (node:internal/test_runner/test:1409:7)
-      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+      at TestContext.<anonymous> (file:///private/var/folders/cv/pb_48pqn2fjb4flm0bdt6ng80000gn/T/logbreak-p6-proof-DLEi0X/test/website-feed.test.mjs:121:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3) {
     generatedMessage: true,
     code: 'ERR_ASSERTION',
     actual: 'completed',

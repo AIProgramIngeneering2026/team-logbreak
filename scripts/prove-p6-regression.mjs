@@ -7,12 +7,13 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const output = join(root, 'artifacts/p6-regression');
+const updateEvidence = process.argv.includes('--update-evidence');
+const output = join(root, updateEvidence ? 'artifacts/p6-regression' : '.cache/p6-regression');
 const temporary = mkdtempSync(join(tmpdir(), 'logbreak-p6-proof-'));
 const relative = 'src/website-feed-response.mjs';
-const guard = '    if (!withinWindow) return invalidResponse();';
+const guard = /^[ \t]*if \(!withinWindow\) return invalidResponse\(\);[ \t]*$/gm;
 const original = readFileSync(join(root, relative), 'utf8');
-assert.equal(original.split(guard).length, 2, 'Expected exactly one period guard');
+assert.equal([...original.matchAll(guard)].length, 1, 'Expected exactly one period guard');
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 mkdirSync(output, { recursive: true });
 try {
@@ -42,7 +43,7 @@ try {
     generatedAt: new Date().toISOString(),
     command: ['node', ...command].join(' '),
     scenario: 'HTTP 200 application/json contains a publication outside requested period',
-    mutation: `Remove only ${guard.trim()} from a disposable copy`,
+    mutation: 'Remove only if (!withinWindow) return invalidResponse(); from a disposable copy',
     source: relative,
     withCheckSha256: sha256(original),
     withoutCheckSha256: sha256(mutated),
@@ -50,5 +51,5 @@ try {
     withCheck: { exitCode: after.status, log: 'with-check.log' },
   }, null, 2) + '\n');
   console.log('Regression reproduced: without period guard = FAIL (1), with guard = PASS (0).');
-  console.log('Evidence: artifacts/p6-regression/{summary.json,without-check.log,with-check.log}');
+  console.log(`Evidence directory: ${output}`);
 } finally { rmSync(temporary, { recursive: true, force: true }); }

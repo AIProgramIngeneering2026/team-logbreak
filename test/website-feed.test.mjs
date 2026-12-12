@@ -5,7 +5,7 @@ import { createApiServer } from '../src/http-api.mjs';
 import { SqliteJobStore } from '../src/sqlite-job-store.mjs';
 import { Dispatcher } from '../src/dispatcher.mjs';
 import { Registry } from '../src/registry.mjs';
-import { MAX_FEED_BYTES, readWebsiteFeedResponse } from '../src/website-feed-response.mjs';
+import { MAX_FEED_BYTES, readWebsiteFeedResponse, validateWebsiteFeed } from '../src/website-feed-response.mjs';
 import { fakeScenario, feedPage, startWebsiteFeedFake } from '../support/website-feed-fake.mjs';
 
 const request = { from: '2026-11-01T00:00:00.000Z', to: '2026-11-30T23:59:59.999Z', pageSize: 100 };
@@ -104,7 +104,8 @@ test('test_readable_body_with_wrong_header_is_consumed_but_rejected', async (t) 
   const fake = await fakeFor(t, fakeScenario('wrong-content-type'));
   const response = await fetch(fake.baseUrl + '/publications');
   // Act
-  const result = await readWebsiteFeedResponse(response, request);
+  const body = await response.text();
+  const result = validateWebsiteFeed({ status: response.status, headers: response.headers, body }, request);
   // Assert
   assert.equal(response.bodyUsed, true);
   assert.equal(result.code, 'invalid_source_response');
@@ -173,6 +174,42 @@ test('test_fake_reproduces_transient_statuses_and_success_in_order', async (t) =
   assert.equal(fake.requests.length, 2);
 });
 
+test('test_error_status_is_preserved_when_body_exceeds_success_limit', async (t) => {
+  for (const [status, code, retryable] of [
+    [503, 'source_unavailable', true], [429, 'source_rate_limited', true],
+    [403, 'collection_not_allowed', false], [404, 'invalid_source_response', false],
+  ]) await t.test(String(status), async (t) => {
+    // Arrange: the error body must not change HTTP classification or retryability.
+    const fake = await fakeFor(t, [{ status, rawBody: 'x'.repeat(MAX_FEED_BYTES + 1) }]);
+    // Act
+    const error = await readWebsiteFeedResponse(await fetch(fake.baseUrl + '/publications'), request);
+    // Assert
+    assert.equal(error.code, code);
+    assert.equal(error.retryable, retryable);
+    assert.equal(fake.requests.length, 1);
+  });
+});
+
+test('test_cancel_failure_does_not_replace_http_status_error', async () => {
+  // Arrange: cancellation itself may fail after headers have arrived.
+  const response = new Response(new ReadableStream({ cancel() { throw new Error('cancel failed'); } }), { status: 503 });
+  // Act
+  const error = await readWebsiteFeedResponse(response, request);
+  // Assert
+  assert.equal(error.code, 'source_unavailable');
+  assert.equal(error.retryable, true);
+});
+
+test('test_unknown_root_fields_do_not_break_or_escape_the_feed_contract', async (t) => {
+  // Arrange
+  const fake = await fakeFor(t, [{ body: feedPage({ providerExtension: { version: 2 } }) }]);
+  // Act
+  const page = await readWebsiteFeedResponse(await fetch(fake.baseUrl + '/publications'), request);
+  // Assert
+  assert.equal(page.records[0].externalId, 'item-1');
+  assert.deepEqual(Object.keys(page).sort(), ['nextCursor', 'observedAt', 'records']);
+});
+
 test('test_fake_rate_limit_and_forbidden_produce_typed_errors', async (t) => {
   for (const [scenario, code, retryable] of [
     ['rate-limit', 'source_rate_limited', true], ['forbidden', 'collection_not_allowed', false],
@@ -188,7 +225,7 @@ test('test_fake_rate_limit_and_forbidden_produce_typed_errors', async (t) => {
   });
 });
 
-test('test_fake_can_hang_body_and_be_closed_without_leaking_connections', async (t) => {
+test('test_fake_can_hang_headers_and_be_closed_without_leaking_connections', async (t) => {
   // Arrange: verify controllable fake, not production timeout policy (6.4).
   const fake = await fakeFor(t, [{ hang: true }]);
   const pending = fetch(fake.baseUrl + '/publications');
@@ -202,6 +239,21 @@ test('test_fake_can_hang_body_and_be_closed_without_leaking_connections', async 
   await fake.close();
   // Assert
   await rejected;
+});
+
+test('test_fake_slow_body_arrives_after_headers_and_can_be_interrupted', async (t) => {
+  // Arrange: unlike hang, slow-body immediately delivers the status and headers.
+  const fake = await fakeFor(t, fakeScenario('slow-body'));
+  const response = await fetch(fake.baseUrl + '/publications');
+  assert.equal(response.status, 200);
+  assert.equal(response.bodyUsed, false);
+  // Act
+  const pending = readWebsiteFeedResponse(response, request);
+  await fake.close();
+  const result = await pending;
+  // Assert
+  assert.equal(response.bodyUsed, true);
+  assert.equal(result.code, 'source_unavailable');
 });
 
 test('test_records_at_both_period_boundaries_are_accepted', async (t) => {
