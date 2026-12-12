@@ -8,7 +8,8 @@ const from = '2026-11-01T00:00:00Z';
 const to = '2026-11-30T23:59:59Z';
 
 for (const type of ['telegram', 'website']) {
-  test(`${type}: курсор связан с источником, периодом и pageSize`, async (t) => {
+  test(`test_${type}_при_продолжении_страниц_проверяет_привязку_курсора`, async (t) => {
+    // Arrange: independent Tool and synthetic source for each type.
     let reads = 0;
     const readSnapshot = () => {
       reads++;
@@ -36,7 +37,7 @@ for (const type of ['telegram', 'website']) {
     assert.ok(first.nextCursor.length > 0);
     const request = { ...initial, cursor: first.nextCursor };
 
-    await t.test('повреждённый курсор отклоняется', async () => {
+    await t.test('test_cursor_при_повреждении_отклонён_без_чтения', async () => {
       const readsBefore = reads;
       const result = await tool.collect({
         ...request,
@@ -56,7 +57,7 @@ for (const type of ['telegram', 'website']) {
       ['pageSize', { pageSize: 2 }],
     ];
     for (const [field, change] of changes) {
-      await t.test(`подмена ${field} отклоняется`, async () => {
+      await t.test(`test_cursor_при_подмене_${field.replaceAll('.', '_')}_отклонён_без_чтения`, async () => {
         const readsBefore = reads;
         const result = await tool.collect({ ...request, ...change }, context);
         assert.equal(result.code, 'invalid_tool_request');
@@ -65,7 +66,7 @@ for (const type of ['telegram', 'website']) {
       });
     }
 
-    await t.test('исходные параметры открывают следующую страницу', async () => {
+    await t.test('test_cursor_при_исходных_параметрах_открывает_следующие_страницы', async () => {
       const second = await tool.collect(request, context);
       assert.deepEqual(second.records.map((record) => record.externalId), ['2']);
       assert.notEqual(second.nextCursor, first.nextCursor);
