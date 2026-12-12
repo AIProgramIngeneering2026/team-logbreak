@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=src/** --test-coverage-lines=85 --test-coverage-functions=80 --test-coverage-branches=75",
     "start": "node src/server.mjs"
   },
   "engines": {
