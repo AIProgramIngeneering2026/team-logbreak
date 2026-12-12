@@ -1,4 +1,6 @@
-✔ test_job_when_feed_is_outside_period_fails_without_result (62.7385ms)
+(node:19537) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ test_job_when_feed_is_outside_period_fails_without_result (59.8465ms)
 ℹ tests 1
 ℹ suites 0
 ℹ pass 1
@@ -6,4 +8,4 @@
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 166.896333
+ℹ duration_ms 159.616459
