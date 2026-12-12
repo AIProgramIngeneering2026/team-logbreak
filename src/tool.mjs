@@ -11,6 +11,8 @@ const messages = {
   unknown_operation: 'Неизвестная операция',
 };
 const retryableCodes = new Set(['source_timeout', 'source_rate_limited', 'source_unavailable']);
+// Коды, которые адаптер источника может выбросить как типизированную ошибку.
+const adapterCodes = new Set([...retryableCodes, 'invalid_source_response', 'collection_not_allowed']);
 
 export function toolError(code, { field, retryAfterSeconds = null, retryable = retryableCodes.has(code) } = {}) {
   return { code, retryable, retryAfterSeconds, safeMessage: messages[code], ...(field && { field }) };
@@ -77,7 +79,10 @@ export function createSnapshotTool(sourceType, readSnapshot, toPublication, onUn
       let entries;
       try {
         entries = await readSnapshot(request.source, context);
-      } catch {
+      } catch (error) {
+        if (adapterCodes.has(error?.code)) {
+          return toolError(error.code, { retryAfterSeconds: error.retryAfterSeconds ?? null });
+        }
         onUnexpectedError('Сбой чтения источника', context.requestId);
         return toolError('source_unavailable');
       }
