@@ -23,6 +23,7 @@ export function createStore({
     ? undefined : Number(process.env.WEBSITE_API_ATTEMPT_TIMEOUT_MS),
   fetchImpl,
   onError = console.error,
+  onEvent = () => {},
 }) {
   // Если задан адрес feed, сайты читаются по HTTP; иначе из entries источника (локальный снимок).
   const httpWebsite = typeof websiteApiBaseUrl === 'string' && websiteApiBaseUrl !== '';
@@ -63,7 +64,7 @@ export function createStore({
   }
 
   const stopping = new AbortController();
-  const work = runWorker(store, dispatcher, stopping.signal, onError).catch((error) => {
+  const work = runWorker(store, dispatcher, stopping.signal, onError, onEvent).catch((error) => {
     if (!(stopping.signal.aborted && error.name === 'AbortError')) onError(error);
   });
   let closing;
@@ -79,7 +80,7 @@ export function createStore({
   };
 }
 
-async function runWorker(store, dispatcher, signal, onError) {
+async function runWorker(store, dispatcher, signal, onError, onEvent) {
   let recoveryPending = false;
   while (!signal.aborted) {
     let waitMs = 50;
@@ -88,7 +89,7 @@ async function runWorker(store, dispatcher, signal, onError) {
         store.recoverInterrupted();
         recoveryPending = false;
       }
-      if (await store.runNext(dispatcher)) continue;
+      if (await store.runNext(dispatcher, { onEvent })) continue;
     } catch (error) {
       if (!recoveryPending) onError(error);
       recoveryPending = true;
