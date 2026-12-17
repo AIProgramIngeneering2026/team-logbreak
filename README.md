@@ -191,3 +191,11 @@ Workflow `Core tests`, job `test`, запускает `npm run test:coverage` н
 
 Адаптер сайта (HTTP feed), ограничения ожидания и повторы описаны в [docs/p6-integration.md](docs/p6-integration.md);
 адрес feed задаёт `WEBSITE_API_BASE_URL`. Тесты запускаются командой `npm test` и работают с локальным fake без учётных данных.
+
+## Диагностика — практика 7
+
+При запуске сервера журнал HTTP-запросов и Job выводится строками JSON. Заголовок
+`X-Correlation-Id` позволяет найти запрос в журнале; события фонового Job содержат
+ID запроса создания и `jobId`. Проверка: `node --test test/p7-diagnostics.test.mjs`.
+Воспроизведение отказа внешнего feed: `node scripts/prove-p7-incident.mjs`.
+Формат событий и разбор результата описаны в [docs/p7-diagnostics.md](docs/p7-diagnostics.md).
