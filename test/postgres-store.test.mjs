@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { PostgresJobStore, migratePostgres } from '../src/postgres-job-store.mjs';
+import { createStore } from '../src/postgres-job-store-runtime.mjs';
+import { SqliteJobStore } from '../src/sqlite-job-store.mjs';
+import { startServer } from '../src/server.mjs';
+import { transferSqlite } from '../scripts/migrate-sqlite-to-postgres.mjs';
+import { startWebsiteFeedFake } from '../support/website-feed-fake.mjs';
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+const pgTest = (name, fn) => test(name, { skip: !databaseUrl && 'Set TEST_DATABASE_URL to run real PostgreSQL integration' }, fn);
+const parameters = { editorId: 'demo-editor', idempotencyKey: 'key', from: '2026-12-19', to: '2026-12-19', sourceIds: ['website'], correlationId: 'creation-123' };
+const sources = [{ id: 'website', type: 'website', url: 'https://brand.example/', entries: [{
+  pageId: 'demo', canonicalUrl: 'https://brand.example/demo', publishedAt: '2026-12-19T12:00:00Z', attributes: { brand: 'Demo Brand' },
+}] }];
+
+async function fixture(t) {
+  const { default: pg } = await import('pg');
+  const admin = new pg.Pool({ connectionString: databaseUrl });
+  const schema = 'p7_' + randomUUID().replaceAll('-', '');
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const url = new URL(databaseUrl);
+  url.searchParams.set('options', `-c search_path=${schema}`);
+  const connectionString = url.href;
+  const stores = [];
+  async function open(options) {
+    const store = await PostgresJobStore.open(connectionString, options);
+    stores.push(store);
+    return store;
+  }
+  t.after(async () => {
+    for (const store of stores) await store.close();
+    await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+    await admin.end();
+  });
+  return { open, connectionString, track: (store) => stores.push(store) };
+}
+
+async function httpFixture(t, store, onEvent = () => {}) {
+  const server = await startServer({ store, tokens: { 'local-demo-token': 'demo-editor' }, allowedSourceIds: ['website'], port: 0, onEvent });
+  t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  return async (path, options = {}) => {
+    const response = await fetch(origin + path, { ...options, headers: { authorization: 'Bearer local-demo-token', ...options.headers } });
+    return { status: response.status, body: await response.json() };
+  };
+}
+
+pgTest('PostgreSQL: migrations, concurrent idempotency across connections, conflict, editor isolation, expiry', async (t) => {
+  const f = await fixture(t);
+  let now = Date.now();
+  const a = await f.open({ now: () => now });
+  const b = await f.open({ now: () => now });
+  await Promise.all([migratePostgres(a.pool), migratePostgres(b.pool)]);
+  const versions = (await a.pool.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map((r) => r.version);
+  assert.deepEqual(versions, readdirSync(new URL('../migrations/postgres/', import.meta.url)).filter((n) => n.endsWith('.sql')).sort().map((n) => n.split('_')[0]));
+  const results = await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 ? a : b).createJob(parameters)));
+  assert.equal(results.filter((r) => r.created).length, 1);
+  assert.equal(new Set(results.map((r) => r.job.id)).size, 1);
+  const id = results[0].job.id;
+  assert.equal((await a.pool.query('SELECT creation_correlation_id FROM jobs WHERE id=$1', [id])).rows[0].creation_correlation_id, parameters.correlationId);
+  await assert.rejects(a.createJob({ ...parameters, to: '2026-12-20' }), { code: 'idempotency_conflict' });
+  assert.equal(await b.getJob({ editorId: 'another', jobId: id }), null);
+  assert.equal((await b.createJob({ ...parameters, editorId: 'another' })).created, true);
+  assert.equal((await a.createJob({ ...parameters, correlationId: 'replay' })).job.id, id);
+  const manySources = { ...parameters, idempotencyKey: 'canonical', sourceIds: ['website', 'telegram'] };
+  const canonical = await a.createJob(manySources);
+  assert.equal((await b.createJob({ ...manySources, sourceIds: ['telegram', 'website'] })).job.id, canonical.job.id);
+  now += 86_400_000;
+  assert.equal((await a.createJob(parameters)).created, true);
+  assert.equal(await a.health(), true);
+});
+
+pgTest('PostgreSQL: two workers claim once, recovery leaves active worker alone, abandoned claim fails safely', async (t) => {
+  const f = await fixture(t);
+  const a = await f.open();
+  const b = await f.open();
+  const created = await a.createJob(parameters);
+  let started;
+  let release;
+  const ready = new Promise((resolve) => { started = resolve; });
+  const resume = new Promise((resolve) => { release = resolve; });
+  let calls = 0;
+  const dispatcher = { async run(job) { calls++; job.start(); started(); await resume; job.process(); job.finish({ items: [], sourceFailures: [] }); } };
+  const events = [];
+  const work = a.runNext(dispatcher, { onEvent: (e) => events.push(e) });
+  await ready;
+  try {
+    assert.equal(await b.runNext(dispatcher), null);
+    await b.recoverInterrupted();
+    assert.equal((await b.getJob({ editorId: parameters.editorId, jobId: created.job.id })).status, 'collecting');
+  } finally { release(); }
+  assert.equal((await work).status, 'completed');
+  assert.equal(calls, 1);
+  assert.equal(events[0].correlationId, parameters.correlationId);
+  assert.equal(events[1].outcome, 'completed');
+  await b.pool.query("UPDATE jobs SET status='processing' WHERE id=$1", [created.job.id]);
+  await b.recoverInterrupted();
+  const recovered = await a.getJob({ editorId: parameters.editorId, jobId: created.job.id });
+  assert.equal(recovered.status, 'failed');
+  assert.equal(recovered.result.code, 'job_interrupted');
+});
+
+pgTest('PostgreSQL: SQLite transfer preserves HTTP result, replay, correlation and rolls back a conflicting import', async (t) => {
+  const f = await fixture(t);
+  const target = await f.open();
+  const dir = mkdtempSync(join(tmpdir(), 'p7-transfer-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const filename = join(dir, 'old.sqlite');
+  const old = new SqliteJobStore(filename);
+  const { job } = old.createJob(parameters);
+  await old.runNext({ async run(j) { j.start(); j.process(); j.finish({ items: [{ brand: 'Imported Brand' }], sourceFailures: [] }); } });
+  const before = old.getJob({ editorId: parameters.editorId, jobId: job.id });
+  old.close();
+  assert.deepEqual(await transferSqlite(filename, target), { jobs: 1, idempotencyKeys: 1 });
+  assert.deepEqual(await target.getJob({ editorId: parameters.editorId, jobId: job.id }), before);
+  assert.equal((await target.pool.query('SELECT creation_correlation_id FROM jobs WHERE id=$1', [job.id])).rows[0].creation_correlation_id, parameters.correlationId);
+  const call = await httpFixture(t, target);
+  assert.equal((await call('/jobs/' + job.id)).body.status, 'completed');
+  assert.equal((await call('/jobs/' + job.id + '/results')).body.items[0].brand, 'Imported Brand');
+  assert.equal((await target.createJob(parameters)).job.id, job.id);
+  await assert.rejects(transferSqlite(filename, target));
+  assert.equal((await target.pool.query('SELECT count(*)::int AS count FROM jobs')).rows[0].count, 1);
+});
+
+pgTest('PostgreSQL: HTTP + real worker + external fake preserves P6 errors/retries and P7 correlation, then restart replay', async (t) => {
+  const f = await fixture(t);
+  const fake = await startWebsiteFeedFake({ responses: [
+    { status: 503, body: {} },
+    { body: { records: [{ externalId: 'x', originalUrl: 'https://brand.example/x', publishedAt: '2026-12-19T12:00:00Z', text: 'PRIVATE_SENTINEL', attributes: { brand: 'Demo Brand' } }], nextCursor: null, observedAt: '2026-12-19T13:00:00Z' } },
+    { status: 403, body: {} },
+  ] });
+  const events = [];
+  let store;
+  t.after(async () => { await store?.close(); await fake.close(); });
+  const options = { databaseUrl: f.connectionString, sources, websiteApiBaseUrl: fake.baseUrl, onEvent: (e) => events.push(e) };
+  store = await createStore(options);
+  f.track(store);
+  const proxy = { createJob: (r) => store.createJob(r), getJob: (r) => store.getJob(r), health: () => store.health() };
+  const call = await httpFixture(t, proxy, (e) => events.push(e));
+  async function submit(key) {
+    return call('/jobs', { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: JSON.stringify({ from: parameters.from, to: parameters.to, sourceIds: parameters.sourceIds }) });
+  }
+  async function finished(id) {
+    for (let i = 0; i < 100; i++) {
+      const read = await call('/jobs/' + id);
+      if (['completed', 'failed'].includes(read.body.status)) return read.body;
+      await delay(20);
+    }
+    assert.fail('Job did not finish');
+  }
+  const created = await submit('runtime');
+  assert.equal(created.status, 202);
+  assert.equal((await finished(created.body.id)).status, 'completed');
+  assert.equal(fake.requests.length, 2);
+  const report = await call('/jobs/' + created.body.id + '/results');
+  assert.equal(report.body.items[0].brand, 'Demo Brand');
+  const denied = await submit('denied');
+  assert.equal((await finished(denied.body.id)).failures[0].code, 'collection_not_allowed');
+  assert.equal(fake.requests.length, 3);
+  const creationEvent = events.find((e) => e.operation === 'create_job' && e.jobId === created.body.id);
+  const workerEvent = events.find((e) => e.event === 'job_finished' && e.jobId === created.body.id);
+  assert.equal(workerEvent.correlationId, creationEvent.correlationId);
+  assert.ok(!JSON.stringify(events).includes('PRIVATE_SENTINEL'));
+  await store.close();
+  store = await createStore(options);
+  f.track(store);
+  assert.equal((await submit('runtime')).status, 200);
+  assert.deepEqual(await call('/jobs/' + created.body.id + '/results'), report);
+  assert.equal(fake.requests.length, 3);
+});
+
+pgTest('PostgreSQL: unexpected worker failure persists failed and permits next queued Job', async (t) => {
+  const f = await fixture(t);
+  const store = await f.open();
+  const { job } = await store.createJob(parameters);
+  await assert.rejects(store.runNext({ async run() { throw new Error('worker fault'); } }));
+  assert.equal((await store.getJob({ editorId: parameters.editorId, jobId: job.id })).result.code, 'unexpected_error');
+  assert.equal(await store.runNext({ run() { assert.fail('no queued jobs'); } }), null);
+});
+
+pgTest('PostgreSQL: failed key write rolls back Job creation; failed result commit is recovered without re-execution', async (t) => {
+  const f = await fixture(t);
+  const store = await f.open();
+  await store.pool.query(`CREATE FUNCTION reject_key() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'injected key failure'; END $$;
+    CREATE TRIGGER reject_key BEFORE INSERT ON job_idempotency_keys FOR EACH ROW EXECUTE FUNCTION reject_key()`);
+  await assert.rejects(store.createJob(parameters));
+  assert.equal((await store.pool.query('SELECT count(*)::int AS count FROM jobs')).rows[0].count, 0);
+  await store.pool.query('DROP TRIGGER reject_key ON job_idempotency_keys');
+  const { job } = await store.createJob(parameters);
+  await store.pool.query(`CREATE FUNCTION reject_result() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'injected result failure'; END $$;
+    CREATE TRIGGER reject_result BEFORE UPDATE ON jobs FOR EACH ROW
+    WHEN (NEW.status = 'completed') EXECUTE FUNCTION reject_result()`);
+  let executions = 0;
+  await assert.rejects(store.runNext({ async run(j) {
+    executions++; j.start(); j.process(); j.finish({ items: [{ brand: 'not persisted' }], sourceFailures: [] });
+  } }));
+  const interrupted = await store.getJob({ editorId: parameters.editorId, jobId: job.id });
+  assert.equal(interrupted.status, 'collecting');
+  assert.equal(interrupted.result, null);
+  await store.pool.query('DROP TRIGGER reject_result ON jobs');
+  await store.recoverInterrupted();
+  assert.equal((await store.getJob({ editorId: parameters.editorId, jobId: job.id })).result.code, 'job_interrupted');
+  assert.equal(await store.runNext({ run() { executions++; } }), null);
+  assert.equal(executions, 1);
+});

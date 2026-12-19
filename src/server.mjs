@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createApiServer, tokenAuthenticator } from './http-api.mjs';
+import { writeJsonEvent } from './event-log.mjs';
 
 /**
  * The storage entry point exports createStore({ databasePath, allowedSourceIds }).
@@ -13,6 +14,7 @@ export async function startServer({
   port = 3000,
   host = '127.0.0.1',
   onError = console.error,
+  onEvent = () => {},
 }) {
   try {
     if (store.sourceIds !== undefined && (!Array.isArray(store.sourceIds)
@@ -21,7 +23,7 @@ export async function startServer({
       throw new TypeError('ALLOWED_SOURCE_IDS must refer to sources in the store catalog');
     }
     const server = createApiServer({
-      store, authenticate: tokenAuthenticator(tokens), allowedSourceIds, onError,
+      store, authenticate: tokenAuthenticator(tokens), allowedSourceIds, onError, onEvent,
     });
     await new Promise((ready, reject) => {
       server.once('error', reject);
@@ -52,9 +54,9 @@ function parseEditorTokens(value) {
 }
 
 async function main() {
-  const { JOB_STORE_MODULE, DATABASE_PATH, EDITOR_TOKENS, ALLOWED_SOURCE_IDS } = process.env;
-  if (!JOB_STORE_MODULE || !DATABASE_PATH || !EDITOR_TOKENS || !ALLOWED_SOURCE_IDS) {
-    throw new Error('Configure JOB_STORE_MODULE, DATABASE_PATH, EDITOR_TOKENS, ALLOWED_SOURCE_IDS');
+  const { JOB_STORE_MODULE, DATABASE_PATH, DATABASE_URL, EDITOR_TOKENS, ALLOWED_SOURCE_IDS } = process.env;
+  if (!JOB_STORE_MODULE || (!DATABASE_PATH && !DATABASE_URL) || !EDITOR_TOKENS || !ALLOWED_SOURCE_IDS) {
+    throw new Error('Configure JOB_STORE_MODULE, DATABASE_PATH, DATABASE_URL, EDITOR_TOKENS, ALLOWED_SOURCE_IDS');
   }
   const tokens = parseEditorTokens(EDITOR_TOKENS);
   const allowedSourceIds = JSON.parse(ALLOWED_SOURCE_IDS);
@@ -65,9 +67,12 @@ async function main() {
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
   const { createStore } = await import(pathToFileURL(resolve(JOB_STORE_MODULE)));
-  const store = await createStore({ databasePath: DATABASE_PATH, allowedSourceIds });
+  const store = await createStore({
+    databasePath: DATABASE_PATH, databaseUrl: DATABASE_URL, allowedSourceIds, onEvent: writeJsonEvent,
+  });
   const server = await startServer({
     store, tokens, allowedSourceIds, port, host: process.env.HOST ?? '127.0.0.1',
+    onEvent: writeJsonEvent,
   });
   console.log(`HTTP API listening on ${JSON.stringify(server.address())}`);
   let stopping = false;
