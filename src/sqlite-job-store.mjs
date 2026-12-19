@@ -72,6 +72,11 @@ export class SqliteJobStore {
     this.#db.close();
   }
 
+  health() {
+    this.#db.prepare('SELECT id FROM jobs LIMIT 0').all();
+    return true;
+  }
+
   createJob({ editorId, idempotencyKey, from, to, sourceIds, correlationId = null }) {
     const request = JSON.stringify({ from, to, sourceIds });
     const canonicalRequest = JSON.stringify({ from, to, sourceIds: [...sourceIds].sort() });

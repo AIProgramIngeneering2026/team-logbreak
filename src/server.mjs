@@ -54,9 +54,9 @@ function parseEditorTokens(value) {
 }
 
 async function main() {
-  const { JOB_STORE_MODULE, DATABASE_PATH, EDITOR_TOKENS, ALLOWED_SOURCE_IDS } = process.env;
-  if (!JOB_STORE_MODULE || !DATABASE_PATH || !EDITOR_TOKENS || !ALLOWED_SOURCE_IDS) {
-    throw new Error('Configure JOB_STORE_MODULE, DATABASE_PATH, EDITOR_TOKENS, ALLOWED_SOURCE_IDS');
+  const { JOB_STORE_MODULE, DATABASE_PATH, DATABASE_URL, EDITOR_TOKENS, ALLOWED_SOURCE_IDS } = process.env;
+  if (!JOB_STORE_MODULE || (!DATABASE_PATH && !DATABASE_URL) || !EDITOR_TOKENS || !ALLOWED_SOURCE_IDS) {
+    throw new Error('Configure JOB_STORE_MODULE, DATABASE_PATH, DATABASE_URL, EDITOR_TOKENS, ALLOWED_SOURCE_IDS');
   }
   const tokens = parseEditorTokens(EDITOR_TOKENS);
   const allowedSourceIds = JSON.parse(ALLOWED_SOURCE_IDS);
@@ -68,7 +68,7 @@ async function main() {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
   const { createStore } = await import(pathToFileURL(resolve(JOB_STORE_MODULE)));
   const store = await createStore({
-    databasePath: DATABASE_PATH, allowedSourceIds, onEvent: writeJsonEvent,
+    databasePath: DATABASE_PATH, databaseUrl: DATABASE_URL, allowedSourceIds, onEvent: writeJsonEvent,
   });
   const server = await startServer({
     store, tokens, allowedSourceIds, port, host: process.env.HOST ?? '127.0.0.1',

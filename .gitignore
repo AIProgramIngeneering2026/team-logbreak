@@ -7,3 +7,4 @@ node_modules/
 *.sqlite-wal
 .env
 .cache/p6-regression/
+.cache/p7/

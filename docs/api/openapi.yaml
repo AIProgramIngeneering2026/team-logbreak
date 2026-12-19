@@ -4,6 +4,45 @@ info:
   version: "0.1.0"
   description: "Контракт П2. Ошибки используют поля code, message и field. Для неизвестного пути возвращается 404 unknown_operation, для неподдерживаемого метода — 405 unknown_operation. В обоих случаях Job не создаётся. Для JSON-запросов общий лимит тела составляет 64 КиБ."
 paths:
+  "/health/live":
+    get:
+      operationId: "liveness"
+      security: []
+      description: "Процесс HTTP отвечает. БД не проверяется."
+      responses:
+        "200":
+          description: "HTTP-процесс жив."
+          content:
+            "application/json":
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [alive] }
+  "/health/ready":
+    get:
+      operationId: "readiness"
+      security: []
+      description: "Текущая проверка обязательной БД; восстановление не требует перезапуска приложения."
+      responses:
+        "200":
+          description: "БД и таблица jobs доступны."
+          content:
+            "application/json":
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ready] }
+        "503":
+          description: "БД или схема недоступны. Подробности подключения не возвращаются."
+          content:
+            "application/json":
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [not_ready] }
   "/jobs":
     post:
       operationId: "createJob"

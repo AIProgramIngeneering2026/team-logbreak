@@ -14,8 +14,7 @@ function loadSources() {
   return JSON.parse(readFileSync(filename, 'utf8'));
 }
 
-export function createStore({
-  databasePath,
+export function createDispatcher({
   sources = loadSources(),
   allowedSourceIds,
   websiteApiBaseUrl = process.env.WEBSITE_API_BASE_URL,
@@ -23,7 +22,6 @@ export function createStore({
     ? undefined : Number(process.env.WEBSITE_API_ATTEMPT_TIMEOUT_MS),
   fetchImpl,
   onError = console.error,
-  onEvent = () => {},
 }) {
   // Если задан адрес feed, сайты читаются по HTTP; иначе из entries источника (локальный снимок).
   const httpWebsite = typeof websiteApiBaseUrl === 'string' && websiteApiBaseUrl !== '';
@@ -55,6 +53,12 @@ export function createStore({
     ]),
     { findSource: (id) => allowed.has(id) ? catalog.get(id) : undefined, onUnexpectedError: onError },
   );
+  return { dispatcher, sourceIds: [...catalog.keys()] };
+}
+
+export function createStore(options) {
+  const { databasePath, onError = console.error, onEvent = () => {} } = options;
+  const { dispatcher, sourceIds } = createDispatcher(options);
   const store = new SqliteJobStore(databasePath);
   try {
     store.recoverInterrupted();
@@ -69,7 +73,8 @@ export function createStore({
   });
   let closing;
   return {
-    sourceIds: [...catalog.keys()],
+    sourceIds,
+    health: () => store.health(),
     createJob: (request) => store.createJob(request),
     getJob: (request) => store.getJob(request),
     close() {
@@ -80,13 +85,13 @@ export function createStore({
   };
 }
 
-async function runWorker(store, dispatcher, signal, onError, onEvent) {
+export async function runWorker(store, dispatcher, signal, onError, onEvent) {
   let recoveryPending = false;
   while (!signal.aborted) {
     let waitMs = 50;
     try {
       if (recoveryPending) {
-        store.recoverInterrupted();
+        await store.recoverInterrupted();
         recoveryPending = false;
       }
       if (await store.runNext(dispatcher, { onEvent })) continue;
