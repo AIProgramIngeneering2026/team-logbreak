@@ -1,0 +1,48 @@
+{
+  "verifiedAt": "2026-12-20T09:01:56.164Z",
+  "method": "git clone of a disposable local candidate snapshot",
+  "sourceFilesSha256": "b63827e74814571a651743d814092095059c5f1a4d08706c097e2139a94277b0",
+  "noEnvFile": true,
+  "noHostNodeModules": true,
+  "ready": {
+    "httpStatus": 200,
+    "body": {
+      "status": "ready"
+    }
+  },
+  "unavailable": {
+    "httpStatus": 503,
+    "body": {
+      "status": "not_ready"
+    }
+  },
+  "live": {
+    "httpStatus": 200,
+    "body": {
+      "status": "alive"
+    }
+  },
+  "restored": {
+    "httpStatus": 200,
+    "body": {
+      "status": "ready"
+    }
+  },
+  "sameAppContainer": true,
+  "sameAppStartedAt": true,
+  "sameAppPid": true,
+  "migration": {
+    "check": "sqlite_to_postgres_via_http",
+    "jobs": 1,
+    "idempotencyKeys": 1,
+    "jobId": "f1cfcef5-fc92-435e-8734-eb9852408e5c",
+    "httpStatus": 200,
+    "resultHttpStatus": 200,
+    "status": "completed",
+    "items": 1,
+    "sameResult": true,
+    "idempotencyPreserved": true,
+    "creationCorrelationPreserved": true
+  },
+  "stoppedAndRemovedOwnDemoVolume": true
+}

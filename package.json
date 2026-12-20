@@ -9,7 +9,11 @@
     "test:p6:regression": "node scripts/prove-p6-regression.mjs",
     "fake:website": "node scripts/run-website-feed-fake.mjs",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=src/** --test-coverage-lines=85 --test-coverage-functions=80 --test-coverage-branches=75",
-    "start": "node src/server.mjs"
+    "start": "node src/server.mjs",
+    "test:p7:postgres": "node scripts/test-postgres.mjs",
+    "test:p7:stack": "node scripts/prove-p7-stack.mjs",
+    "migrate:postgres": "node scripts/migrate-sqlite-to-postgres.mjs",
+    "test:p7:clone": "node scripts/prove-p7-clean-clone.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -18,5 +22,8 @@
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",
     "yaml": "^2.8.1"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
   }
 }

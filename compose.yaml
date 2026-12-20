@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: logbreak
+      POSTGRES_USER: logbreak
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-demo-password}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U logbreak -d logbreak"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  app:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      JOB_STORE_MODULE: ./src/postgres-job-store-runtime.mjs
+      DATABASE_URL: postgres://logbreak:${POSTGRES_PASSWORD:-local-demo-password}@db:5432/logbreak
+      EDITOR_TOKENS: '${EDITOR_TOKENS:-{"local-demo-token":"demo-editor"}}'
+      ALLOWED_SOURCE_IDS: '${ALLOWED_SOURCE_IDS:-["website"]}'
+      JOB_SOURCES_FILE: ./config/sources.example.json
+      WEBSITE_API_BASE_URL: ${WEBSITE_API_BASE_URL:-}
+      WEBSITE_API_ATTEMPT_TIMEOUT_MS: ${WEBSITE_API_ATTEMPT_TIMEOUT_MS:-5000}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    stop_grace_period: 40s
+volumes:
+  postgres-data:

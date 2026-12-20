@@ -175,6 +175,22 @@ export function createApiServer({
     let failureCode = null;
     try {
       const path = requestPath(request.url);
+      if (path === '/health/live' || path === '/health/ready') {
+        operation = path.endsWith('/live') ? 'liveness' : 'readiness';
+        if (request.method !== 'GET') {
+          response.setHeader('allow', 'GET');
+          throw new ApiError(405, 'unknown_operation', 'Метод не поддерживается');
+        }
+        if (path.endsWith('/live')) {
+          send(response, 200, { status: 'alive' });
+        } else {
+          let ready = false;
+          try { ready = await store.health?.() === true; } catch { /* Safe health response only. */ }
+          if (!ready) failureCode = 'database_unavailable';
+          send(response, ready ? 200 : 503, { status: ready ? 'ready' : 'not_ready' });
+        }
+        return;
+      }
       const jobRoute = /^\/jobs\/([^/]+)(\/results)?$/.exec(path);
       const isCreation = path === '/jobs';
       operation = isCreation ? 'create_job' : jobRoute?.[2] ? 'get_job_results' : 'get_job';

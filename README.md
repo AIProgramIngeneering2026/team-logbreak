@@ -1,5 +1,19 @@
 # IndieFashion Radar
 
+## Практика 7 — PostgreSQL и запуск
+
+```sh
+docker compose up --build -d --wait
+curl -i http://127.0.0.1:3000/health/ready
+docker compose exec -T -e TEST_DATABASE_URL=postgres://logbreak:local-demo-password@db:5432/logbreak app npm run test:coverage
+docker compose down
+```
+
+Нужен Docker с Compose v2; личные токены и установленная на хосте PostgreSQL не нужны.
+[Конфигурация, перенос SQLite, health и команды проверки](docs/p7-postgres.md).
+[Результаты воспроизводимых проверок](docs/p7-verification.md).
+
+
 ## Практика 6 — контракт Website feed и fake
 
 [Контракт ответа и граница с адаптером](docs/website-feed-contract.md),
@@ -16,8 +30,8 @@ npm run test:p6:regression
 или его токенов. Неверные статусы, заголовки и содержимое проверяются через
 состояние Job и HTTP-отказ выдачи результата. Fake автоматически закрывается.
 Отдельный ручной запуск: `npm run fake:website`; сценарий задаёт FAKE_SCENARIO,
-порт — FAKE_PORT. Production адаптер, таймауты и повторы добавляются отдельным
-PR владельца 6.1/6.4/6.5; в этой ветке проверяется явно описанная тестовая композиция.
+порт — FAKE_PORT. Рабочий HTTP Tool подключается в runtime через `WEBSITE_API_BASE_URL`;
+таймауты и повторы П6 сохраняются и с PostgreSQL.
 
 ## Тестирование — практика 5
 

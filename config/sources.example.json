@@ -1,0 +1,16 @@
+[
+  {
+    "id": "website",
+    "type": "website",
+    "url": "https://brand.example/",
+    "entries": [
+      {
+        "pageId": "demo-1",
+        "publishedAt": "2026-12-19T12:00:00Z",
+        "canonicalUrl": "https://brand.example/items/demo-1",
+        "summary": "Demonstration collection",
+        "attributes": { "brand": "Demo Brand" }
+      }
+    ]
+  }
+]
