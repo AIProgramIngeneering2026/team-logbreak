@@ -1,4 +1,6 @@
 import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { emitEvent, reportInternalError } from './event-log.mjs';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const statuses = new Set([
@@ -157,17 +159,25 @@ function send(response, status, body) {
  * Store methods may be synchronous or asynchronous.
  * The store owns atomic creation, idempotency and queueing.
  */
-export function createApiServer({ store, authenticate, allowedSourceIds, onError = console.error }) {
+export function createApiServer({
+  store, authenticate, allowedSourceIds, onError = reportInternalError, onEvent = () => {},
+}) {
   if (typeof store?.createJob !== 'function' || typeof store?.getJob !== 'function'
     || typeof authenticate !== 'function' || !allowedSourceIds) {
     throw new TypeError('Expected store, authenticate and allowedSourceIds');
   }
   const allowed = new Set(allowedSourceIds);
   const server = createServer(async (request, response) => {
+    const correlationId = randomUUID();
+    response.setHeader('x-correlation-id', correlationId);
+    let operation = 'unknown';
+    let jobId = null;
+    let failureCode = null;
     try {
       const path = requestPath(request.url);
       const jobRoute = /^\/jobs\/([^/]+)(\/results)?$/.exec(path);
       const isCreation = path === '/jobs';
+      operation = isCreation ? 'create_job' : jobRoute?.[2] ? 'get_job_results' : 'get_job';
       if (!isCreation && !jobRoute) {
         throw new ApiError(404, 'unknown_operation', 'Операция не найдена');
       }
@@ -192,19 +202,23 @@ export function createApiServer({ store, authenticate, allowedSourceIds, onError
         if (sourceIds.some((id) => !allowed.has(id))) {
           throw new ApiError(403, 'collection_not_allowed', 'Сбор из источника запрещён', 'sourceIds');
         }
-        const outcome = await store.createJob({ editorId, idempotencyKey, from, to, sourceIds });
+        const outcome = await store.createJob({
+          editorId, idempotencyKey, from, to, sourceIds, correlationId,
+        });
         if (typeof outcome?.created !== 'boolean') throw new Error('Invalid creation outcome');
+        jobId = outcome.job?.id ?? null;
         send(response, outcome.created ? 202 : 200, jobView(outcome.job));
         return;
       }
-      let jobId;
+      let requestedJobId;
       try {
-        jobId = decodeURIComponent(jobRoute[1]);
+        requestedJobId = decodeURIComponent(jobRoute[1]);
       } catch {
         throw new ApiError(404, 'job_not_found', 'Задание не найдено');
       }
-      const job = await store.getJob({ editorId, jobId });
+      const job = await store.getJob({ editorId, jobId: requestedJobId, correlationId });
       if (!job) throw new ApiError(404, 'job_not_found', 'Задание не найдено');
+      jobId = job.id;
       if (!jobRoute[2]) {
         send(response, 200, jobView(job));
         return;
@@ -231,10 +245,19 @@ export function createApiServer({ store, authenticate, allowedSourceIds, onError
           failure = new ApiError(500, 'internal_error', 'Внутренняя ошибка сервиса');
         }
       }
+      failureCode = failure.code;
       if (!request.complete) request.resume();
       if (response.destroyed) return;
       send(response, failure.status, {
         code: failure.code, message: failure.message, field: failure.field,
+      });
+    } finally {
+      emitEvent(onEvent, {
+        event: 'http_request', level: failureCode ? 'error' : 'info',
+        correlationId, jobId, operation,
+        outcome: failureCode ? 'error' : 'success',
+        statusCode: response.statusCode,
+        ...(failureCode && { failureCode }),
       });
     }
   });

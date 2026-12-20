@@ -1,3 +1,4 @@
+import { reportInternalError } from './event-log.mjs';
 import { JobPersistenceError } from './job.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDateTime, isPublication, toolError } from './tool.mjs';
@@ -10,7 +11,7 @@ const toolErrorCodes = new Set([
 const retryableCodes = new Set(['source_timeout', 'source_rate_limited', 'source_unavailable']);
 
 export class Dispatcher {
-  constructor(registry, { findSource, onUnexpectedError = console.error }) {
+  constructor(registry, { findSource, onUnexpectedError = reportInternalError }) {
     this.registry = registry;
     this.findSource = findSource;
     this.onUnexpectedError = onUnexpectedError;

@@ -1,3 +1,4 @@
+import { reportInternalError } from './event-log.mjs';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Dispatcher } from './dispatcher.mjs';
@@ -22,7 +23,8 @@ export function createStore({
   websiteAttemptTimeoutMs = process.env.WEBSITE_API_ATTEMPT_TIMEOUT_MS === undefined
     ? undefined : Number(process.env.WEBSITE_API_ATTEMPT_TIMEOUT_MS),
   fetchImpl,
-  onError = console.error,
+  onError = reportInternalError,
+  onEvent = () => {},
 }) {
   // Если задан адрес feed, сайты читаются по HTTP; иначе из entries источника (локальный снимок).
   const httpWebsite = typeof websiteApiBaseUrl === 'string' && websiteApiBaseUrl !== '';
@@ -56,14 +58,14 @@ export function createStore({
   );
   const store = new SqliteJobStore(databasePath);
   try {
-    store.recoverInterrupted();
+    store.recoverInterrupted({ onEvent });
   } catch (error) {
     store.close();
     throw error;
   }
 
   const stopping = new AbortController();
-  const work = runWorker(store, dispatcher, stopping.signal, onError).catch((error) => {
+  const work = runWorker(store, dispatcher, stopping.signal, onError, onEvent).catch((error) => {
     if (!(stopping.signal.aborted && error.name === 'AbortError')) onError(error);
   });
   let closing;
@@ -79,16 +81,16 @@ export function createStore({
   };
 }
 
-async function runWorker(store, dispatcher, signal, onError) {
+async function runWorker(store, dispatcher, signal, onError, onEvent) {
   let recoveryPending = false;
   while (!signal.aborted) {
     let waitMs = 50;
     try {
       if (recoveryPending) {
-        store.recoverInterrupted();
+        store.recoverInterrupted({ onEvent });
         recoveryPending = false;
       }
-      if (await store.runNext(dispatcher)) continue;
+      if (await store.runNext(dispatcher, { onEvent })) continue;
     } catch (error) {
       if (!recoveryPending) onError(error);
       recoveryPending = true;

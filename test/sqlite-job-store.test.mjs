@@ -88,7 +88,10 @@ test('migrates an empty database and preserves the result and key after reopenin
     store.close();
   }
   withDb(filename, (db) => {
-    assert.equal(db.prepare('SELECT count(*) AS count FROM schema_migrations').get().count, 1);
+    assert.deepEqual(
+      db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map((row) => row.version),
+      ['001', '002'],
+    );
     assert.equal(db.prepare('SELECT count(*) AS count FROM jobs').get().count, 1);
   });
 });

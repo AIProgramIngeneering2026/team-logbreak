@@ -1,3 +1,4 @@
+import { reportInternalError } from './event-log.mjs';
 import { createHmac, randomBytes } from 'node:crypto';
 
 const messages = {
@@ -48,7 +49,7 @@ function invalidField(request, sourceType) {
   return null;
 }
 
-export function createSnapshotTool(sourceType, readSnapshot, toPublication, onUnexpectedError = console.error) {
+export function createSnapshotTool(sourceType, readSnapshot, toPublication, onUnexpectedError = reportInternalError) {
   const secret = randomBytes(32);
 
   function cursorFor(request, offset) {
