@@ -1,7 +1,7 @@
 {
-  "verifiedAt": "2026-12-19T13:46:59.929Z",
+  "verifiedAt": "2026-12-20T09:01:56.164Z",
   "method": "git clone of a disposable local candidate snapshot",
-  "sourceFilesSha256": "5d19462763600e86341a413ae9333b3101fe292785af08d12ebccebd5a210817",
+  "sourceFilesSha256": "b63827e74814571a651743d814092095059c5f1a4d08706c097e2139a94277b0",
   "noEnvFile": true,
   "noHostNodeModules": true,
   "ready": {
@@ -35,7 +35,7 @@
     "check": "sqlite_to_postgres_via_http",
     "jobs": 1,
     "idempotencyKeys": 1,
-    "jobId": "ffa5dc0a-3dad-45ca-96d3-41274bb127df",
+    "jobId": "f1cfcef5-fc92-435e-8734-eb9852408e5c",
     "httpStatus": 200,
     "resultHttpStatus": 200,
     "status": "completed",

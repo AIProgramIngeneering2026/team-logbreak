@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createStore } from '../src/job-store-runtime.mjs';
+import { SqliteJobStore } from '../src/sqlite-job-store.mjs';
 import { startServer } from '../src/server.mjs';
 import { feedPage, startWebsiteFeedFake } from '../support/website-feed-fake.mjs';
 
@@ -100,4 +102,76 @@ test('P7: HTTP and worker events link successful and failed Jobs without leaking
   assert.ok(!logged.includes(secret));
   assert.ok(!logged.includes('SECRET_API_TOKEN_81'));
   assert.ok(!logged.includes('first') && !logged.includes('second'));
+});
+
+const sources = [{ id: 'website', type: 'website', url: 'https://brand.example/', entries: [] }];
+
+function seedJob(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'logbreak-diagnostics-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'jobs.sqlite');
+  const seed = new SqliteJobStore(databasePath);
+  try {
+    const { job } = seed.createJob({
+      editorId: 'editor', idempotencyKey: 'key', correlationId: 'creation-id',
+      from: '2026-11-28', to: '2026-11-28', sourceIds: ['website'],
+    });
+    return { databasePath, jobId: job.id };
+  } finally { seed.close(); }
+}
+
+test('P7: startup reports an interrupted Job once with its creation ID', async (t) => {
+  const { databasePath, jobId } = seedJob(t);
+  const db = new DatabaseSync(databasePath);
+  try { db.exec("UPDATE jobs SET status = 'collecting'"); } finally { db.close(); }
+  const events = [];
+  for (let i = 0; i < 2; i++) {
+    const store = createStore({ databasePath, sources, onEvent: (e) => events.push(e) });
+    try {
+      assert.equal(store.getJob({ editorId: 'editor', jobId }).status, 'failed');
+    } finally { await store.close(); }
+  }
+  assert.equal(events.length, 1);
+  assert.ok(Number.isFinite(Date.parse(events[0].time)));
+  assert.deepEqual(events[0], {
+    time: events[0].time, level: 'error', event: 'job_finished', operation: 'collect_job',
+    jobId, correlationId: 'creation-id', outcome: 'failed', failureCode: 'job_interrupted',
+  });
+});
+
+test('P7: worker and HTTP errors keep secrets out of child stdout and stderr', (t) => {
+  const { databasePath } = seedJob(t);
+  const secret = 'PRIVATE_SQLITE_CAUSE_812';
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.exec(`CREATE TRIGGER reject_start BEFORE UPDATE ON jobs WHEN NEW.status = 'collecting'
+      BEGIN SELECT RAISE(ABORT, '${secret}'); END`);
+  } finally { db.close(); }
+  const logPath = databasePath + '.log';
+  const log = openSync(logPath, 'w');
+  t.after(() => closeSync(log));
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { createStore } from './src/job-store-runtime.mjs';
+    import { createApiServer } from './src/http-api.mjs';
+    import { writeJsonEvent } from './src/event-log.mjs';
+    import { ServerResponse } from 'node:http';
+    const store = createStore({
+      databasePath: process.argv[1], sources: ${JSON.stringify(sources)}, onEvent: writeJsonEvent,
+    });
+    const api = createApiServer({
+      store, authenticate: () => { throw new Error('PRIVATE_HTTP_TOKEN_812'); },
+      allowedSourceIds: ['website'], onEvent: writeJsonEvent,
+    });
+    const request = { method: 'GET', url: '/jobs/1', headers: { authorization: 'Bearer test' }, complete: true };
+    api.emit('request', request, new ServerResponse(request));
+    await store.close();
+  `, databasePath], { cwd: new URL('../', import.meta.url), stdio: ['ignore', log, log], timeout: 5000 });
+  assert.ifError(child.error);
+  const output = readFileSync(logPath, 'utf8');
+  assert.equal(child.status, 0, output);
+  assert.match(output, /job_execution_error/);
+  assert.match(output, /"statusCode":500/);
+  assert.equal(output.match(/"event":"internal_error"/g)?.length, 2);
+  assert.ok(!output.includes(secret));
+  assert.doesNotMatch(output, /PRIVATE_HTTP_TOKEN_812/);
 });

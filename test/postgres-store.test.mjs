@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PostgresJobStore, migratePostgres } from '../src/postgres-job-store.mjs';
 import { createStore } from '../src/postgres-job-store-runtime.mjs';
@@ -88,11 +89,13 @@ pgTest('PostgreSQL: two workers claim once, recovery leaves active worker alone,
   let calls = 0;
   const dispatcher = { async run(job) { calls++; job.start(); started(); await resume; job.process(); job.finish({ items: [], sourceFailures: [] }); } };
   const events = [];
+  const recoveredEvents = [];
   const work = a.runNext(dispatcher, { onEvent: (e) => events.push(e) });
   await ready;
   try {
     assert.equal(await b.runNext(dispatcher), null);
-    await b.recoverInterrupted();
+    await b.recoverInterrupted({ onEvent: (e) => recoveredEvents.push(e) });
+    assert.equal(recoveredEvents.length, 0, 'active worker must not be reported interrupted');
     assert.equal((await b.getJob({ editorId: parameters.editorId, jobId: created.job.id })).status, 'collecting');
   } finally { release(); }
   assert.equal((await work).status, 'completed');
@@ -100,7 +103,13 @@ pgTest('PostgreSQL: two workers claim once, recovery leaves active worker alone,
   assert.equal(events[0].correlationId, parameters.correlationId);
   assert.equal(events[1].outcome, 'completed');
   await b.pool.query("UPDATE jobs SET status='processing' WHERE id=$1", [created.job.id]);
-  await b.recoverInterrupted();
+  await b.recoverInterrupted({ onEvent: (e) => recoveredEvents.push(e) });
+  await b.recoverInterrupted({ onEvent: (e) => recoveredEvents.push(e) });
+  assert.equal(recoveredEvents.length, 1, 'repeated recovery must not duplicate events');
+  assert.deepEqual({ ...recoveredEvents[0], time: undefined }, {
+    time: undefined, event: 'job_finished', level: 'error', operation: 'collect_job',
+    jobId: created.job.id, correlationId: parameters.correlationId, outcome: 'failed', failureCode: 'job_interrupted',
+  });
   const recovered = await a.getJob({ editorId: parameters.editorId, jobId: created.job.id });
   assert.equal(recovered.status, 'failed');
   assert.equal(recovered.result.code, 'job_interrupted');
@@ -210,4 +219,84 @@ pgTest('PostgreSQL: failed key write rolls back Job creation; failed result comm
   assert.equal((await store.getJob({ editorId: parameters.editorId, jobId: job.id })).result.code, 'job_interrupted');
   assert.equal(await store.runNext({ run() { executions++; } }), null);
   assert.equal(executions, 1);
+});
+
+pgTest('PostgreSQL: recovery events only follow a successful commit, never a rolled-back batch', async (t) => {
+  const f = await fixture(t);
+  const store = await f.open();
+  const first = await store.createJob(parameters);
+  const second = await store.createJob({ ...parameters, idempotencyKey: 'second', correlationId: 'creation-456' });
+  await store.pool.query("UPDATE jobs SET status='collecting' WHERE id=$1", [first.job.id]);
+  await store.pool.query("UPDATE jobs SET status='processing' WHERE id=$1", [second.job.id]);
+  await store.pool.query(`CREATE FUNCTION reject_recovery() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'injected recovery failure'; END $$;
+    CREATE TRIGGER reject_recovery BEFORE UPDATE ON jobs FOR EACH ROW
+    WHEN (OLD.status = 'processing') EXECUTE FUNCTION reject_recovery()`);
+  const events = [];
+  const options = { onEvent: (e) => events.push(e) };
+  await assert.rejects(store.recoverInterrupted(options));
+  assert.equal(events.length, 0);
+  assert.equal((await store.getJob({ editorId: parameters.editorId, jobId: first.job.id })).status, 'collecting');
+  assert.equal((await store.getJob({ editorId: parameters.editorId, jobId: second.job.id })).status, 'processing');
+  await store.pool.query('DROP TRIGGER reject_recovery ON jobs');
+  await store.recoverInterrupted(options);
+  await store.recoverInterrupted(options);
+  assert.deepEqual(new Set(events.map((e) => e.jobId)), new Set([first.job.id, second.job.id]));
+  assert.equal(events.length, 2);
+  assert.ok(events.every((e) => e.failureCode === 'job_interrupted' && e.outcome === 'failed'));
+});
+
+pgTest('PostgreSQL: importing interrupted SQLite Jobs into a running API finalizes them without restart, queued work still executes', async (t) => {
+  const f = await fixture(t);
+  const events = [];
+  const runtime = await createStore({ databaseUrl: f.connectionString, sources, onEvent: (e) => events.push(e) });
+  f.track(runtime);
+  const call = await httpFixture(t, runtime);
+  const target = await f.open();
+  const dir = mkdtempSync(join(tmpdir(), 'p7-live-transfer-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const filename = join(dir, 'old.sqlite');
+  const old = new SqliteJobStore(filename);
+  const a = old.createJob(parameters).job;
+  const b = old.createJob({ ...parameters, idempotencyKey: 'processing', correlationId: 'processing-origin' }).job;
+  const queued = old.createJob({ ...parameters, idempotencyKey: 'queued', correlationId: 'queued-origin' }).job;
+  old.close();
+  const db = new DatabaseSync(filename);
+  try {
+    db.prepare("UPDATE jobs SET status='collecting' WHERE id=?").run(a.id);
+    db.prepare("UPDATE jobs SET status='processing' WHERE id=?").run(b.id);
+  } finally { db.close(); }
+  assert.equal((await call('/jobs/' + a.id)).status, 404, 'API is already running before import');
+  const options = { onEvent: (e) => events.push(e) };
+  assert.deepEqual(await transferSqlite(filename, target, options), { jobs: 3, idempotencyKeys: 3 });
+  for (const [job, correlationId] of [[a, parameters.correlationId], [b, 'processing-origin']]) {
+    const response = await call('/jobs/' + job.id);
+    assert.equal(response.status, 200);
+    assert.equal(response.body.status, 'failed');
+    assert.equal(response.body.failureCode, 'job_interrupted');
+    assert.equal((await call('/jobs/' + job.id + '/results')).status, 409);
+    const finished = events.filter((e) => e.event === 'job_finished' && e.jobId === job.id);
+    assert.equal(finished.length, 1);
+    assert.equal(finished[0].correlationId, correlationId);
+    assert.equal(finished[0].failureCode, 'job_interrupted');
+  }
+  const replay = await target.createJob({ ...parameters, correlationId: 'new-replay-request' });
+  assert.equal(replay.created, false);
+  assert.equal(replay.job.id, a.id);
+  assert.equal(replay.job.status, 'failed');
+  await assert.rejects(transferSqlite(filename, target, options));
+  await target.recoverInterrupted(options);
+  assert.equal(events.filter((e) => e.event === 'job_finished' && [a.id, b.id].includes(e.jobId)).length, 2);
+  let state;
+  for (let i = 0; i < 100; i++) {
+    state = await call('/jobs/' + queued.id);
+    if (state.body.status === 'completed') break;
+    await delay(20);
+  }
+  assert.equal(state.body.status, 'completed', 'queued imported Job must remain executable');
+  const original = new DatabaseSync(filename, { readOnly: true });
+  try {
+    assert.equal(original.prepare('SELECT status FROM jobs WHERE id=?').get(a.id).status, 'collecting');
+    assert.equal(original.prepare('SELECT status FROM jobs WHERE id=?').get(b.id).status, 'processing');
+  } finally { original.close(); }
 });

@@ -42,7 +42,7 @@ async function waitFor(read, accept) {
 test('worker recovers an interrupted Job and drains the queue after SQLite accepts writes again', async (t) => {
   const filename = databasePath(t);
   const seed = new SqliteJobStore(filename);
-  const first = seed.createJob({ ...parameters, editorId, idempotencyKey: 'first' }).job;
+  const first = seed.createJob({ ...parameters, editorId, idempotencyKey: 'first', correlationId: 'creation-1' }).job;
   seed.close();
   const db = new DatabaseSync(filename);
   let store;
@@ -53,16 +53,25 @@ test('worker recovers an interrupted Job and drains the queue after SQLite accep
       BEGIN SELECT RAISE(ABORT, 'temporarily unavailable'); END
     `);
     const errors = [];
-    store = createStore({ databasePath: filename, sources, onError: (error) => errors.push(error) });
+    const events = [];
+    store = createStore({
+      databasePath: filename, sources, onError: (error) => errors.push(error),
+      onEvent: (event) => events.push(event),
+    });
     const readJob = (job) => store.getJob({ editorId, jobId: job.id });
     await waitFor(() => errors.length, (count) => count > 0);
     assert.equal(readJob(first).status, 'processing');
     const second = store.createJob({ ...parameters, editorId, idempotencyKey: 'second' }).job;
     assert.equal(readJob(second).status, 'queued');
 
+    assert.ok(!events.some((e) => e.event === 'job_finished'));
     db.exec('DROP TRIGGER reject_terminal');
     const interrupted = await waitFor(() => readJob(first), (job) => job.status === 'failed');
     assert.equal(interrupted.result.code, 'job_interrupted');
+    const finished = events.filter((e) => e.event === 'job_finished' && e.jobId === first.id);
+    assert.equal(finished.length, 1);
+    assert.equal(finished[0].correlationId, 'creation-1');
+    assert.equal(finished[0].failureCode, 'job_interrupted');
     const completed = await waitFor(() => readJob(second), (job) => job.status === 'completed');
     assert.equal(completed.result.items[0].brand, 'Brand');
   } finally {

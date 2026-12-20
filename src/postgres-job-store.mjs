@@ -7,6 +7,14 @@ const migrationsDir = new URL('../migrations/postgres/', import.meta.url);
 const lifetimeMs = 86_400_000;
 const snapshot = (row) => row ? { id: row.id, status: row.status, result: row.result_json } : null;
 
+export function emitInterruptedJob(onEvent, row) {
+  emitEvent(onEvent, {
+    event: 'job_finished', level: 'error', operation: 'collect_job',
+    jobId: row.id, correlationId: row.creation_correlation_id,
+    outcome: 'failed', failureCode: 'job_interrupted',
+  });
+}
+
 export async function inTransaction(pool, execute) {
   const client = await pool.connect();
   let broken = false;
@@ -102,19 +110,25 @@ export class PostgresJobStore {
     return snapshot(result.rows[0]);
   }
 
-  async recoverInterrupted() {
+  async recoverInterrupted({ onEvent = () => {} } = {}) {
     // A worker keeps a session advisory lock while executing a Job. Recovery
     // may only fail abandoned Jobs; it must not fail another live worker's Job.
-    return inTransaction(this.pool, async (db) => {
+    const recovered = await inTransaction(this.pool, async (db) => {
+      const changed = [];
       const rows = await db.query("SELECT id FROM jobs WHERE status IN ('collecting','processing')");
       for (const { id } of rows.rows) {
         const lock = await db.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1)) AS acquired', [id]);
         if (!lock.rows[0].acquired) continue;
-        await db.query(`UPDATE jobs SET status='failed', result_json=$2
-          WHERE id=$1 AND status IN ('collecting','processing')`,
+        const saved = await db.query(`UPDATE jobs SET status='failed', result_json=$2
+          WHERE id=$1 AND status IN ('collecting','processing')
+          RETURNING id, creation_correlation_id`,
         [id, JSON.stringify({ code: 'job_interrupted', items: [], sourceFailures: [] })]);
+        changed.push(...saved.rows);
       }
+      return changed;
     });
+    // Never claim a terminal state in the journal before the DB commits it.
+    for (const row of recovered) emitInterruptedJob(onEvent, row);
   }
 
   async runNext(dispatcher, { onEvent = () => {} } = {}) {

@@ -5,7 +5,7 @@ export async function createStore(options) {
   const { databaseUrl = process.env.DATABASE_URL, onEvent = () => {}, onError = () => {} } = options;
   const { dispatcher, sourceIds } = createDispatcher(options);
   const store = await PostgresJobStore.open(databaseUrl);
-  try { await store.recoverInterrupted(); }
+  try { await store.recoverInterrupted({ onEvent }); }
   catch (error) { await store.close(); throw error; }
   const stopping = new AbortController();
   // Error objects can contain SQL / credentials. The caller receives a fixed

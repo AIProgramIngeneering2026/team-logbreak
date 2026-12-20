@@ -1,3 +1,4 @@
+import { reportInternalError } from './event-log.mjs';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Dispatcher } from './dispatcher.mjs';
@@ -21,7 +22,7 @@ export function createDispatcher({
   websiteAttemptTimeoutMs = process.env.WEBSITE_API_ATTEMPT_TIMEOUT_MS === undefined
     ? undefined : Number(process.env.WEBSITE_API_ATTEMPT_TIMEOUT_MS),
   fetchImpl,
-  onError = console.error,
+  onError = reportInternalError,
 }) {
   // Если задан адрес feed, сайты читаются по HTTP; иначе из entries источника (локальный снимок).
   const httpWebsite = typeof websiteApiBaseUrl === 'string' && websiteApiBaseUrl !== '';
@@ -57,11 +58,11 @@ export function createDispatcher({
 }
 
 export function createStore(options) {
-  const { databasePath, onError = console.error, onEvent = () => {} } = options;
+  const { databasePath, onError = reportInternalError, onEvent = () => {} } = options;
   const { dispatcher, sourceIds } = createDispatcher(options);
   const store = new SqliteJobStore(databasePath);
   try {
-    store.recoverInterrupted();
+    store.recoverInterrupted({ onEvent });
   } catch (error) {
     store.close();
     throw error;
@@ -91,7 +92,7 @@ export async function runWorker(store, dispatcher, signal, onError, onEvent) {
     let waitMs = 50;
     try {
       if (recoveryPending) {
-        await store.recoverInterrupted();
+        await store.recoverInterrupted({ onEvent });
         recoveryPending = false;
       }
       if (await store.runNext(dispatcher, { onEvent })) continue;
