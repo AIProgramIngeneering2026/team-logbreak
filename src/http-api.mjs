@@ -1,3 +1,4 @@
+import { AnalysisError, analysisFor, decide, mockAgent } from './analysis.mjs';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { emitEvent, reportInternalError } from './event-log.mjs';
@@ -160,6 +161,7 @@ function send(response, status, body) {
  * The store owns atomic creation, idempotency and queueing.
  */
 export function createApiServer({
+  agent = mockAgent, agentTimeoutMs = 1000,
   store, authenticate, allowedSourceIds, onError = reportInternalError, onEvent = () => {},
 }) {
   if (typeof store?.createJob !== 'function' || typeof store?.getJob !== 'function'
@@ -172,6 +174,7 @@ export function createApiServer({
     response.setHeader('x-correlation-id', correlationId);
     let operation = 'unknown';
     let jobId = null;
+    let proposalId;
     let failureCode = null;
     try {
       const path = requestPath(request.url);
@@ -191,21 +194,32 @@ export function createApiServer({
         }
         return;
       }
-      const jobRoute = /^\/jobs\/([^/]+)(\/results)?$/.exec(path);
+      const jobRoute = /^\/jobs\/([^/]+)(\/results|\/analysis)?$/.exec(path);
+      const decisionRoute = /^\/proposals\/([^/]+)\/decision$/.exec(path);
       const isCreation = path === '/jobs';
-      operation = isCreation ? 'create_job' : jobRoute?.[2] ? 'get_job_results' : 'get_job';
-      if (!isCreation && !jobRoute) {
+      const analysis = jobRoute?.[2] === '/analysis';
+      if (!isCreation && !jobRoute && !decisionRoute) {
         throw new ApiError(404, 'unknown_operation', 'Операция не найдена');
       }
-      const method = isCreation ? 'POST' : 'GET';
+      const method = isCreation || decisionRoute || (analysis && request.method === 'POST') ? 'POST' : 'GET';
+      if (decisionRoute) operation = 'decide_proposal';
+      else if (analysis) operation = method === 'POST' ? 'analyze_job' : 'get_analysis';
+      else operation = isCreation ? 'create_job' : jobRoute[2] ? 'get_job_results' : 'get_job';
       if (request.method !== method) {
-        response.setHeader('allow', method);
+        response.setHeader('allow', analysis ? 'GET, POST' : method);
         throw new ApiError(405, 'unknown_operation', 'Метод не поддерживается');
       }
       const editorId = await authenticateEditor(request, authenticate);
       if (typeof editorId !== 'string' || !editorId.trim()) {
         response.setHeader('www-authenticate', 'Bearer');
         throw new ApiError(401, 'authentication_required', 'Требуется токен редактора');
+      }
+      if (decisionRoute) {
+        const saved = await decide(store, editorId, decisionRoute[1], await readBody(request));
+        jobId = saved.jobId;
+        proposalId = saved.proposalId;
+        send(response, 200, saved);
+        return;
       }
       if (isCreation) {
         const keys = request.headersDistinct['idempotency-key'] ?? [];
@@ -235,6 +249,15 @@ export function createApiServer({
       const job = await store.getJob({ editorId, jobId: requestedJobId, correlationId });
       if (!job) throw new ApiError(404, 'job_not_found', 'Задание не найдено');
       jobId = job.id;
+      if (analysis) {
+        request.resume();
+        const saved = await analysisFor({
+          store, editorId, job, create: method === 'POST', agent, timeoutMs: agentTimeoutMs,
+        });
+        proposalId = saved.proposalId;
+        send(response, 200, saved);
+        return;
+      }
       if (!jobRoute[2]) {
         send(response, 200, jobView(job));
         return;
@@ -248,7 +271,7 @@ export function createApiServer({
       send(response, 200, { items: job.result.items, failures: job.result.sourceFailures });
     } catch (error) {
       let failure = error;
-      if (!(failure instanceof ApiError)) {
+      if (!(failure instanceof ApiError || failure instanceof AnalysisError)) {
         const known = domainErrors[error?.code];
         if (known) {
           const [status, message, field] = known;
@@ -270,7 +293,7 @@ export function createApiServer({
     } finally {
       emitEvent(onEvent, {
         event: 'http_request', level: failureCode ? 'error' : 'info',
-        correlationId, jobId, operation,
+        correlationId, jobId, operation, ...(proposalId && { proposalId }),
         outcome: failureCode ? 'error' : 'success',
         statusCode: response.statusCode,
         ...(failureCode && { failureCode }),
