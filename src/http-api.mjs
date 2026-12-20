@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { emitEvent } from './event-log.mjs';
+import { emitEvent, reportInternalError } from './event-log.mjs';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const statuses = new Set([
@@ -160,7 +160,7 @@ function send(response, status, body) {
  * The store owns atomic creation, idempotency and queueing.
  */
 export function createApiServer({
-  store, authenticate, allowedSourceIds, onError = console.error, onEvent = () => {},
+  store, authenticate, allowedSourceIds, onError = reportInternalError, onEvent = () => {},
 }) {
   if (typeof store?.createJob !== 'function' || typeof store?.getJob !== 'function'
     || typeof authenticate !== 'function' || !allowedSourceIds) {

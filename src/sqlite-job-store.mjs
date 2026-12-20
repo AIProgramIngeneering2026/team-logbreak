@@ -102,8 +102,16 @@ export class SqliteJobStore {
     return row ? snapshot(row) : null;
   }
 
-  recoverInterrupted() {
-    recoverInterruptedJobs(this.#queries.interruptedJobs.all().map((row) => this.#restore(row)));
+  recoverInterrupted({ onEvent = () => {} } = {}) {
+    for (const row of this.#queries.interruptedJobs.all()) {
+      const job = this.#restore(row);
+      recoverInterruptedJobs([job]);
+      emitEvent(onEvent, {
+        event: 'job_finished', level: 'error', operation: 'collect_job',
+        jobId: row.id, correlationId: row.creation_correlation_id,
+        outcome: job.status, failureCode: job.snapshot().result.code,
+      });
+    }
   }
 
   async runNext(dispatcher, { onEvent = () => {} } = {}) {
@@ -133,7 +141,7 @@ export class SqliteJobStore {
       return result;
     } catch (error) {
       emitEvent(onEvent, {
-        event: 'job_finished', level: 'error', ...context,
+        event: 'job_execution_error', level: 'error', ...context,
         outcome: 'error', failureCode: 'unexpected_error',
       });
       throw error;

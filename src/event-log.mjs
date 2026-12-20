@@ -10,3 +10,11 @@ export function emitEvent(onEvent, fields) {
     // A logging failure must not change the outcome of an HTTP request or Job.
   }
 }
+
+// Never serialize exceptions: even a nested cause may contain user data.
+export function reportInternalError() {
+  console.error(JSON.stringify({
+    time: new Date().toISOString(), level: 'error', event: 'internal_error',
+    outcome: 'error', failureCode: 'unexpected_error',
+  }));
+}
