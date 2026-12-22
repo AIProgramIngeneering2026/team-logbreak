@@ -110,6 +110,38 @@ export class PostgresJobStore {
     return snapshot(result.rows[0]);
   }
 
+  async getProposal({ editorId, jobId }) {
+    const { rows: [row] } = await this.pool.query(`SELECT p.id, p.advice_json, d.choice, d.comment, d.decided_at
+      FROM jobs j JOIN proposals p ON p.job_id = j.id
+      LEFT JOIN proposal_decisions d ON d.proposal_id = p.id
+      WHERE j.editor_id = $1 AND j.id = $2`, [editorId, jobId]);
+    if (!row) return null;
+    return {
+      jobId, proposalId: row.id, advice: row.advice_json, status: row.choice ? 'decided' : 'pending',
+      decision: row.choice
+        ? { choice: row.choice, comment: row.comment, decidedAt: row.decided_at.toISOString() }
+        : null,
+    };
+  }
+
+  async saveProposal({ editorId, jobId, advice }) {
+    await this.pool.query(`INSERT INTO proposals (id, job_id, advice_json)
+      SELECT $1, id, $2::jsonb FROM jobs WHERE editor_id = $3 AND id = $4
+      AND status IN ('completed', 'partial', 'failed', 'cancelled')
+      ON CONFLICT (job_id) DO NOTHING`, [randomUUID(), advice, editorId, jobId]);
+    // A separate statement sees the winning insert even if it committed while we waited.
+    return this.getProposal({ editorId, jobId });
+  }
+
+  async saveDecision({ editorId, proposalId, choice, comment }) {
+    const { rows: [owner] } = await this.pool.query(`SELECT p.job_id FROM proposals p
+      JOIN jobs j ON j.id = p.job_id WHERE p.id = $1 AND j.editor_id = $2`, [proposalId, editorId]);
+    if (!owner) return null;
+    await this.pool.query(`INSERT INTO proposal_decisions (proposal_id, choice, comment)
+      VALUES ($1, $2, $3) ON CONFLICT (proposal_id) DO NOTHING`, [proposalId, choice, comment]);
+    return this.getProposal({ editorId, jobId: owner.job_id });
+  }
+
   async recoverInterrupted({ onEvent = () => {} } = {}) {
     // A worker keeps a session advisory lock while executing a Job. Recovery
     // may only fail abandoned Jobs; it must not fail another live worker's Job.
