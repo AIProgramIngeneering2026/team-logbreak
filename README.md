@@ -39,7 +39,15 @@ curl -sS -H "$auth" -H 'Content-Type: application/json' \
 curl -sS -H "$auth" "$api/jobs/$job/analysis"
 ```
 
-CI включает новые тесты в общий запуск `npm run test:coverage`. Для демонстрации в контейнере П7 используйте `docker compose exec -T app node test/p8-demo.test.mjs`. Это изолированная проверка на SQLite. Подключение предложений к основной PostgreSQL относится к 8.4.
+CI включает новые тесты в общий запуск `npm run test:coverage`. Для демонстрации в контейнере П7 используйте `docker compose exec -T app node test/p8-demo.test.mjs`. Это изолированная проверка на SQLite. В Compose само приложение хранит предложения и решения в PostgreSQL. Чтобы проверить миграцию с П7, повтор решения после перезапуска и гонки двух клиентов, запустите из корня проекта с настройками Compose по умолчанию
+
+```sh
+docker compose up --build -d --wait
+docker compose exec -T app sh -c 'TEST_DATABASE_URL="$DATABASE_URL" node --test --test-name-pattern="P8 PostgreSQL" test/postgres-store.test.mjs'
+docker compose down
+```
+
+Тесты создают отдельные временные схемы и удаляют их после проверки. При обычном запуске без `TEST_DATABASE_URL` интеграционные тесты PostgreSQL пропускаются. В CI адрес тестовой БД задаёт workflow.
 
 ## Практика 7 — PostgreSQL и запуск
 
