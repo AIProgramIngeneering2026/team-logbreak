@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -299,4 +299,94 @@ pgTest('PostgreSQL: importing interrupted SQLite Jobs into a running API finaliz
     assert.equal(original.prepare('SELECT status FROM jobs WHERE id=?').get(a.id).status, 'collecting');
     assert.equal(original.prepare('SELECT status FROM jobs WHERE id=?').get(b.id).status, 'processing');
   } finally { original.close(); }
+});
+
+const postAnalysis = { method: 'POST' };
+const decisionRequest = (choice, comment) => ({
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ choice, comment }),
+});
+
+pgTest('P8 PostgreSQL: migrate a completed P7 Job, decide and replay after restart', async (t) => {
+  const f = await fixture(t);
+  const { default: pg } = await import('pg');
+  const pool = new pg.Pool({ connectionString: f.connectionString });
+  const old = new PostgresJobStore(pool);
+  const path = '/jobs/legacy';
+  const analysis = path + '/analysis';
+  const result = { items: [{ brand: 'Demo' }], sourceFailures: [] };
+  let before;
+  try {
+    await pool.query(readFileSync(new URL('../migrations/postgres/001_jobs.sql', import.meta.url), 'utf8'));
+    await pool.query('CREATE TABLE schema_migrations (version TEXT PRIMARY KEY)');
+    await pool.query("INSERT INTO schema_migrations VALUES ('001')");
+    await pool.query(`INSERT INTO jobs(id,editor_id,status,request_json,result_json)
+      VALUES ('legacy','demo-editor','completed','{}',$1)`, [result]);
+    const read = await httpFixture(t, old);
+    before = [await read(path), await read(path + '/results')];
+    assert.equal(before[0].body.status, 'completed');
+    assert.deepEqual(before[1], { status: 200, body: { items: result.items, failures: [] } });
+  } finally { await old.close(); }
+
+  const options = { databaseUrl: f.connectionString, sources, websiteApiBaseUrl: '' };
+  const runtime = await createStore(options);
+  const choice = decisionRequest('accept', 'Проверю подборку');
+  let endpoint, saved;
+  try {
+    const call = await httpFixture(t, runtime);
+    assert.deepEqual([await call(path), await call(path + '/results')], before);
+    assert.equal((await call(analysis)).body.code, 'proposal_not_found');
+    const proposal = await call(analysis, postAnalysis);
+    assert.equal(proposal.body.status, 'pending');
+    endpoint = '/proposals/' + proposal.body.proposalId + '/decision';
+    saved = await call(endpoint, choice);
+    assert.equal(saved.body.decision.choice, 'accept');
+    assert.ok(Number.isFinite(Date.parse(saved.body.decision.decidedAt)));
+  } finally { await runtime.close(); }
+
+  const restarted = await createStore(options);
+  f.track(restarted);
+  const read = await httpFixture(t, restarted);
+  assert.deepEqual(await read(analysis), saved);
+  assert.deepEqual(await read(endpoint, choice), saved);
+  assert.equal((await read(endpoint, decisionRequest('accept', 'Другой комментарий'))).status, 409);
+  assert.deepEqual([await read(path), await read(path + '/results')], before);
+});
+
+pgTest('P8 PostgreSQL: two connections share one proposal and one immutable decision', async (t) => {
+  const f = await fixture(t);
+  const a = await f.open();
+  const b = await f.open();
+  const left = await httpFixture(t, a);
+  const right = await httpFixture(t, b);
+  const { job } = await a.createJob(parameters);
+  let calls = 0;
+  await a.runNext({ async run(j) {
+    calls++;
+    j.start();
+    j.fail({ code: 'source_timeout', items: [], sourceFailures: [] });
+  } });
+  const owner = { editorId: parameters.editorId, jobId: job.id };
+  const original = await a.getJob(owner);
+  assert.equal(original.result.code, 'source_timeout');
+  const path = '/jobs/' + job.id + '/analysis';
+  const [first, second] = await Promise.all([left(path, postAnalysis), right(path, postAnalysis)]);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.advice.action, 'check_source');
+  assert.deepEqual(first, second);
+  const { proposalId } = first.body;
+  const other = { editorId: 'other', jobId: job.id };
+  assert.equal(await b.getProposal(other), null);
+  assert.equal(await b.saveProposal({ ...other, advice: first.body.advice }), null);
+  assert.equal(await b.saveDecision({ ...other, proposalId, choice: 'reject', comment: 'x' }), null);
+  const endpoint = '/proposals/' + proposalId + '/decision';
+  const replies = await Promise.all([
+    left(endpoint, decisionRequest('accept', 'Проверю источник')),
+    right(endpoint, decisionRequest('reject', 'Уже проверено')),
+  ]);
+  assert.deepEqual(replies.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(replies.find((r) => r.status === 409).body.code, 'decision_conflict');
+  assert.deepEqual(await right(path), replies.find((r) => r.status === 200));
+  assert.deepEqual(await b.getJob(owner), original);
+  assert.equal(calls, 1);
 });
