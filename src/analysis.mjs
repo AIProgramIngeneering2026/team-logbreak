@@ -66,7 +66,9 @@ function exact(value, fields) {
 
 function validate(answer, input) {
   if (!exact(answer, ['action', 'reason', 'evidence', 'confidence'])
-    || typeof answer.reason !== 'string' || !answer.reason.trim()) throw new AnalysisError('invalid_proposal');
+    || typeof answer.reason !== 'string' || !answer.reason.trim() || answer.reason.includes('\0')) {
+    throw new AnalysisError('invalid_proposal');
+  }
   const { action, reason, evidence, confidence } = answer;
   if (!actions.has(action)) throw new AnalysisError('invalid_action');
   if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) throw new AnalysisError('invalid_confidence');
@@ -115,12 +117,17 @@ export async function analysisFor({ store, editorId, job, create, agent, timeout
 
 export async function decide(store, editorId, proposalId, body) {
   if (!exact(body, ['choice', 'comment']) || !['accept', 'reject'].includes(body.choice)
-    || typeof body.comment !== 'string' || !body.comment.trim()) throw new AnalysisError('invalid_decision');
+    || typeof body.comment !== 'string' || !body.comment.trim() || body.comment.includes('\0')) {
+    throw new AnalysisError('invalid_decision');
+  }
   if (!store.saveDecision) throw new AnalysisError('analysis_unavailable');
   const saved = await store.saveDecision({ editorId, proposalId, choice: body.choice, comment: body.comment });
   if (!saved) throw new AnalysisError('proposal_not_found');
   if (saved.decision.choice !== body.choice || saved.decision.comment !== body.comment) {
-    throw new AnalysisError('decision_conflict');
+    const error = new AnalysisError('decision_conflict');
+    error.jobId = saved.jobId;
+    error.proposalId = saved.proposalId;
+    throw error;
   }
   return saved;
 }

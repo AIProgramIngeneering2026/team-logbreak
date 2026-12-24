@@ -285,6 +285,10 @@ export function createApiServer({
         }
       }
       failureCode = failure.code;
+      if (failure.code === 'decision_conflict') {
+        jobId = failure.jobId ?? jobId;
+        proposalId = failure.proposalId ?? proposalId;
+      }
       if (!request.complete) request.resume();
       if (response.destroyed) return;
       send(response, failure.status, {
