@@ -107,6 +107,40 @@ export class SqliteJobStore {
     return row ? snapshot(row) : null;
   }
 
+  getProposal({ editorId, jobId }) {
+    const row = this.#db.prepare(`SELECT p.id, p.advice_json, d.choice, d.comment, d.decided_at
+      FROM proposals p JOIN jobs j ON j.id = p.job_id
+      LEFT JOIN proposal_decisions d ON d.proposal_id = p.id
+      WHERE j.editor_id = ? AND j.id = ?`).get(editorId, jobId);
+    if (!row) return null;
+    return {
+      jobId, proposalId: row.id, advice: JSON.parse(row.advice_json),
+      status: row.choice ? 'decided' : 'pending',
+      decision: row.choice ? { choice: row.choice, comment: row.comment, decidedAt: row.decided_at } : null,
+    };
+  }
+
+  saveProposal({ editorId, jobId, advice }) {
+    return transaction(this.#db, () => {
+      this.#db.prepare(`INSERT INTO proposals (id, job_id, advice_json)
+        SELECT ?, id, ? FROM jobs WHERE id = ? AND editor_id = ?
+        ON CONFLICT(job_id) DO NOTHING`).run(randomUUID(), JSON.stringify(advice), jobId, editorId);
+      return this.getProposal({ editorId, jobId });
+    });
+  }
+
+  saveDecision({ editorId, proposalId, choice, comment }) {
+    return transaction(this.#db, () => {
+      const row = this.#db.prepare(`SELECT p.job_id FROM proposals p JOIN jobs j ON j.id = p.job_id
+        WHERE p.id = ? AND j.editor_id = ?`).get(proposalId, editorId);
+      if (!row) return null;
+      this.#db.prepare(`INSERT INTO proposal_decisions (proposal_id, choice, comment, decided_at)
+        VALUES (?, ?, ?, ?) ON CONFLICT(proposal_id) DO NOTHING`)
+        .run(proposalId, choice, comment, new Date(this.#now()).toISOString());
+      return this.getProposal({ editorId, jobId: row.job_id });
+    });
+  }
+
   recoverInterrupted({ onEvent = () => {} } = {}) {
     for (const row of this.#queries.interruptedJobs.all()) {
       const job = this.#restore(row);

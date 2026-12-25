@@ -4,6 +4,125 @@ info:
   version: "0.1.0"
   description: "Контракт П2. Ошибки используют поля code, message и field. Для неизвестного пути возвращается 404 unknown_operation, для неподдерживаемого метода — 405 unknown_operation. В обоих случаях Job не создаётся. Для JSON-запросов общий лимит тела составляет 64 КиБ."
 paths:
+  "/jobs/{jobId}/analysis":
+    parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getAnalysis
+      security: [{ editorToken: [] }]
+      responses:
+        "200":
+          description: Сохранённое предложение и текущее решение редактора
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Proposal' }
+        "401": { $ref: '#/components/responses/401' }
+        "404":
+          description: Job или предложение не найдены
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Job не завершена или решение уже принято
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "503":
+          description: Хранилище предложений недоступно
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500": { $ref: '#/components/responses/500' }
+    post:
+      operationId: analyzeJob
+      security: [{ editorToken: [] }]
+      responses:
+        "200":
+          description: Сохранённое предложение и текущее решение редактора
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Proposal' }
+        "401": { $ref: '#/components/responses/401' }
+        "404":
+          description: Job или предложение не найдены
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Job не завершена или решение уже принято
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "502":
+          description: Ошибка агента или недопустимый совет
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "503":
+          description: Хранилище предложений недоступно
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "504":
+          description: Истекло время ожидания агента
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500": { $ref: '#/components/responses/500' }
+  "/proposals/{proposalId}/decision":
+    parameters:
+      - name: proposalId
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: decideProposal
+      security: [{ editorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [choice, comment]
+              properties:
+                choice: { type: string, enum: [accept, reject] }
+                comment: { type: string, pattern: '\S' }
+      responses:
+        "200":
+          description: Сохранённое предложение и текущее решение редактора
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Proposal' }
+        "400": { $ref: '#/components/responses/400' }
+        "401": { $ref: '#/components/responses/401' }
+        "404":
+          description: Job или предложение не найдены
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Job не завершена или решение уже принято
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "413": { $ref: '#/components/responses/413' }
+        "415": { $ref: '#/components/responses/415' }
+        "422":
+          description: Некорректное решение
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "503":
+          description: Хранилище предложений недоступно
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500": { $ref: '#/components/responses/500' }
   "/health/live":
     get:
       operationId: "liveness"
@@ -446,6 +565,44 @@ components:
       type: "http"
       scheme: "bearer"
   schemas:
+    Proposal:
+      type: object
+      additionalProperties: false
+      required: [proposalId, jobId, status, advice, decision]
+      properties:
+        proposalId: { type: string, format: uuid }
+        jobId: { type: string }
+        status: { type: string, enum: [pending, decided] }
+        advice:
+          type: object
+          additionalProperties: false
+          required: [action, reason, evidence, confidence]
+          properties:
+            action: { type: string, enum: [review_items, review_period, check_source, check_access, review_failures] }
+            reason: { type: string, pattern: '\S' }
+            confidence: { type: number, minimum: 0, maximum: 1 }
+            evidence:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                additionalProperties: false
+                required: [field, value]
+                properties:
+                  field: { type: string, enum: [status, itemCount, failureCount, errorCode] }
+                  value:
+                    oneOf:
+                      - { type: string, nullable: true }
+                      - { type: integer, minimum: 0 }
+        decision:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [choice, comment, decidedAt]
+          properties:
+            choice: { type: string, enum: [accept, reject] }
+            comment: { type: string, pattern: '\S' }
+            decidedAt: { type: string, format: date-time }
     SourceType:
       type: "string"
       enum:

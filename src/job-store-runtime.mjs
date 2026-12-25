@@ -78,6 +78,9 @@ export function createStore(options) {
     health: () => store.health(),
     createJob: (request) => store.createJob(request),
     getJob: (request) => store.getJob(request),
+    getProposal: (request) => store.getProposal(request),
+    saveProposal: (request) => store.saveProposal(request),
+    saveDecision: (request) => store.saveDecision(request),
     close() {
       stopping.abort();
       closing ??= work.finally(() => store.close());

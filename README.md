@@ -1,5 +1,54 @@
 # IndieFashion Radar
 
+## Практика 8 — рекомендация редактору
+
+[План](docs/p8-plan.md) · [Контракт Tool и API](docs/p8-contract.md) · [OpenAPI](docs/api/openapi.yaml)
+
+Из чистого клона с Node.js 22.22+ запустите тесты и самостоятельную HTTP-демонстрацию. Личные ключи, LLM и доступ к сайту не нужны.
+
+```sh
+npm ci --ignore-scripts
+node --test test/p8-analysis.test.mjs
+node test/p8-demo.test.mjs
+npm test
+```
+
+Демонстрация создаёт временную SQLite и запускает сервер на свободном порту. Первый ответ mock пытается подтвердить совет автоматически и получает 502 invalid_proposal. Повтор создаёт совет, редактор принимает его, после перезапуска повтор возвращает прежнее решение. В выводе найдите `analyze_job` и `decide_proposal` с общими jobId и proposalId и разными correlationId. Последняя строка JSON содержит `restartVerified: true`. Сервер и временная БД удаляются автоматически.
+
+Для ручной проверки с локальным снимком сайта запустите из корня проекта
+
+```sh
+JOB_STORE_MODULE=./src/job-store-runtime.mjs DATABASE_PATH=./p8.sqlite \
+  JOB_SOURCES_FILE=./config/sources.example.json ALLOWED_SOURCE_IDS='["website"]' \
+  EDITOR_TOKENS='{"demo":"operator"}' npm start
+```
+
+В другом терминале создайте Job, подставьте возвращённый id и дождитесь статуса completed. Подставьте proposalId из ответа анализа в команду решения. Для остановки сервера нажмите Ctrl+C.
+
+```sh
+api=http://127.0.0.1:3000
+auth='Authorization: Bearer demo'
+curl -sS -H "$auth" -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-p8' \
+  -d '{"from":"2026-12-19","to":"2026-12-19","sourceIds":["website"]}' "$api/jobs"
+job=JOB_ID
+curl -sS -H "$auth" "$api/jobs/$job"
+curl -sS -H "$auth" -X POST "$api/jobs/$job/analysis"
+proposal=PROPOSAL_ID
+curl -sS -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"choice":"accept","comment":"Проверю публикации перед выпуском"}' "$api/proposals/$proposal/decision"
+curl -sS -H "$auth" "$api/jobs/$job/analysis"
+```
+
+CI включает новые тесты в общий запуск `npm run test:coverage`. Для демонстрации в контейнере П7 используйте `docker compose exec -T app node test/p8-demo.test.mjs`. Это изолированная проверка на SQLite. В Compose само приложение хранит предложения и решения в PostgreSQL. Чтобы проверить миграцию с П7, повтор решения после перезапуска и гонки двух клиентов, запустите из корня проекта с настройками Compose по умолчанию
+
+```sh
+docker compose up --build -d --wait
+docker compose exec -T app sh -c 'TEST_DATABASE_URL="$DATABASE_URL" node --test --test-name-pattern="P8 PostgreSQL" test/postgres-store.test.mjs'
+docker compose down
+```
+
+Тесты создают отдельные временные схемы и удаляют их после проверки. При обычном запуске без `TEST_DATABASE_URL` интеграционные тесты PostgreSQL пропускаются. В CI адрес тестовой БД задаёт workflow.
+
 ## Практика 7 — PostgreSQL и запуск
 
 ```sh
